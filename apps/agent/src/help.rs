@@ -177,7 +177,7 @@ const COMMANDS: &[CommandHelp] = &[
     },
     CommandHelp {
         name: "web",
-        usage: "Usage: agent web [--port <n>] [--provider <echo|openai>] [--model <name>]",
+        usage: "Usage: agent web [--port <n>] [--provider <echo|local|openai>] [--model <name>]",
         detail: "Serve the embedded GUI on loopback and print a one-time token URL.",
     },
     CommandHelp {

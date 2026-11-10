@@ -40,7 +40,8 @@ web/
   TTL 逐秒倒计时
 - 输入框：新轮 `POST /turns`；运行中改走 `/steer`；停止 `POST /interrupt`；
   `local` / `app-container` 能力标签可展开真实沙箱能力；受限进程项会说明需要 AppContainer；
-  模型 chip 切换 `POST /model`（下一轮生效）；「审批：逐次」是说明菜单，本版不提供自动批准
+  模型 chip 切换 `POST /model`（下一轮生效；设了 `AGENT_LOCAL_MODEL` 时本地模型与远端同列，
+  同一会话里可随时互切）；「审批：逐次」是说明菜单，本版不提供自动批准
 - 证据侧板：计划 / 改动 / 推理链（`/why`）/ 上下文 / 子代理（递归两层）/ 定时；
   左缘可拖宽
 - 成果台：artifact 发现、图片 / HTML（sandbox iframe）/ Markdown（表格·链接·图片·有序列表）/

@@ -19,9 +19,10 @@ pub type ChunkStream = Pin<Box<dyn Stream<Item = Result<Vec<u8>, TransportError>
 #[derive(Clone)]
 pub struct TransportRequest {
     pub url: String,
-    /// The bearer credential. Redacted by this type's `Debug` — a transport
-    /// request must be safe to log.
-    pub bearer_token: String,
+    /// The bearer credential, or `None` for an endpoint that takes none.
+    /// Redacted by this type's `Debug` — a transport request must be safe to
+    /// log.
+    pub bearer_token: Option<String>,
     pub body: Vec<u8>,
     /// Wall clock for a small, non-streamed request such as `GET /models`.
     ///
@@ -138,20 +139,18 @@ fn build_client(connect_timeout_ms: u64) -> Result<reqwest::Client, TransportErr
 #[async_trait::async_trait]
 impl Transport for ReqwestTransport {
     async fn post(&self, request: TransportRequest) -> Result<TransportResponse, TransportError> {
-        let response = self
-            .client_for(request.connect_timeout_ms)?
+        let client = self.client_for(request.connect_timeout_ms)?;
+        let mut builder = client
             .post(&request.url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header(reqwest::header::ACCEPT, "text/event-stream")
-            .bearer_auth(&request.bearer_token)
-            // Only the handshake is bounded by the client. A total deadline on
-            // a streaming POST kills a long answer and hides the difference
-            // between "thinking" and "hung"; the provider watches the stream
-            // instead.
-            .body(request.body)
-            .send()
-            .await
-            .map_err(connect_error)?;
+            .header(reqwest::header::ACCEPT, "text/event-stream");
+        if let Some(token) = &request.bearer_token {
+            builder = builder.bearer_auth(token);
+        }
+        // Only the handshake is bounded by the client. A total deadline on a
+        // streaming POST kills a long answer and hides the difference between
+        // "thinking" and "hung"; the provider watches the stream instead.
+        let response = builder.body(request.body).send().await.map_err(connect_error)?;
 
         let status = response.status().as_u16();
         let body = response.bytes_stream().map(|chunk| match chunk {
@@ -165,11 +164,13 @@ impl Transport for ReqwestTransport {
         // Discovery is bounded by the caller's timeout and is never streamed:
         // a `/models` answer is small, and an endpoint that streams one is not
         // an endpoint this adapter can learn anything from.
-        let response = self
-            .client_for(request.connect_timeout_ms)?
-            .get(&request.url)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .bearer_auth(&request.bearer_token)
+        let client = self.client_for(request.connect_timeout_ms)?;
+        let mut builder =
+            client.get(&request.url).header(reqwest::header::ACCEPT, "application/json");
+        if let Some(token) = &request.bearer_token {
+            builder = builder.bearer_auth(token);
+        }
+        let response = builder
             .timeout(Duration::from_millis(request.timeout_ms))
             .send()
             .await

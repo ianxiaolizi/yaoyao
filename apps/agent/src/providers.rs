@@ -22,10 +22,47 @@ use agent_ports::model_provider::{
 };
 use agent_ports::model_router::{ModelRoute, ModelTier, TaskClass};
 use agent_protocol::model::ModelCapabilitySource;
+use agent_protocol::permissions::SecretRef;
 use agent_store_secret::EnvSecretProvider;
 
-/// Environment variable selecting the provider: `echo` (default) or `openai`.
+/// Environment variable selecting the provider: `echo` (default), `openai` or
+/// `local`.
 pub const ENV_PROVIDER: &str = "AGENT_MODEL_PROVIDER";
+
+/// Environment variable holding the local endpoint's base URL.
+///
+/// Unset means the Ollama default, which is also what makes a local server
+/// reachable without any configuration once its model is named.
+pub const ENV_LOCAL_BASE_URL: &str = "AGENT_LOCAL_BASE_URL";
+/// Environment variable naming the model a local endpoint serves.
+pub const ENV_LOCAL_MODEL: &str = "AGENT_LOCAL_MODEL";
+/// Optional environment variable holding the local endpoint's credential.
+///
+/// Local servers commonly ignore it; when it is unset the request is sent with
+/// no `Authorization` header rather than one carrying an empty credential.
+pub const ENV_LOCAL_API_KEY: &str = "AGENT_LOCAL_API_KEY";
+/// Where a local OpenAI-compatible server listens when nothing says otherwise.
+pub const DEFAULT_LOCAL_BASE_URL: &str = "http://127.0.0.1:11434/v1";
+
+/// One environment variable's value, trimmed, if it is set and not empty.
+fn env_nonempty(name: &str) -> Option<String> {
+    std::env::var(name).ok().map(|value| value.trim().to_string()).filter(|value| !value.is_empty())
+}
+
+/// The local endpoint's base URL, defaulting to Ollama's OpenAI-compatible port.
+pub fn local_base_url() -> String {
+    env_nonempty(ENV_LOCAL_BASE_URL).unwrap_or_else(|| DEFAULT_LOCAL_BASE_URL.to_string())
+}
+
+/// The model a local endpoint was configured to serve, if one was named.
+pub fn local_model() -> Option<String> {
+    env_nonempty(ENV_LOCAL_MODEL)
+}
+
+/// The credential a local endpoint asked for, if any.
+pub fn local_api_key() -> Option<String> {
+    env_nonempty(ENV_LOCAL_API_KEY)
+}
 
 /// Returns the user's text back as the answer, with no tool calls.
 pub struct EchoModelProvider;
@@ -181,6 +218,11 @@ impl ProviderRegistry {
                 capabilities: || vec![ModelCapability::new(ModelCapability::STREAMING)],
             },
             ProviderKind {
+                kind: "local",
+                build: build_local,
+                capabilities: OpenAiCompatProvider::supported_capabilities,
+            },
+            ProviderKind {
                 kind: "openai",
                 build: build_openai,
                 capabilities: OpenAiCompatProvider::supported_capabilities,
@@ -249,6 +291,76 @@ fn build_openai(model: Option<&str>) -> Result<SelectedProvider, ProviderConfigE
     })
 }
 
+/// A local OpenAI-compatible endpoint: Ollama by default, any server that
+/// speaks the same protocol by configuration.
+///
+/// The model comes from the caller when it names one — the web page's per
+/// session choice, or `--model` — and from `AGENT_LOCAL_MODEL` otherwise. The
+/// base URL defaults to the Ollama port, so naming a model is the whole setup
+/// for the common case. The credential is optional: a local server on loopback
+/// authenticates by being reachable, and sending no header is the honest
+/// request when none was configured.
+fn build_local(model: Option<&str>) -> Result<SelectedProvider, ProviderConfigError> {
+    let base_url = local_base_url();
+    let model = model
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map(str::to_string)
+        .or_else(local_model)
+        .ok_or(agent_model_openai::ConfigError::MissingEnv(ENV_LOCAL_MODEL))?;
+    let config = local_config(base_url, model.clone(), local_api_key().as_deref());
+    let route = ModelRoute::new(ModelTier::Main, config.provider_id.clone(), model);
+    let secrets = Arc::new(EnvSecretProvider::new([ENV_LOCAL_API_KEY]));
+    let transport = Arc::new(ReqwestTransport::new()?);
+    Ok(SelectedProvider {
+        provider: Arc::new(OpenAiCompatProvider::new(config, secrets, transport)),
+        route,
+    })
+}
+
+/// The adapter config for a local endpoint.
+///
+/// A configured key names **the local variable**, not the remote one: the two
+/// endpoints may carry different credentials, and resolving the wrong variable
+/// would either fail at the first request or send the remote key to the local
+/// server. The value is not stored — the config keeps a reference, exactly as
+/// it does for a remote endpoint. No configured key means no `Authorization`
+/// header.
+pub(crate) fn local_config(
+    base_url: String,
+    model: String,
+    api_key: Option<&str>,
+) -> OpenAiCompatConfig {
+    let config = OpenAiCompatConfig::new(base_url, model).with_provider_id("local");
+    match api_key {
+        Some(_) => config.with_api_key_secret(SecretRef {
+            source: "env".to_string(),
+            name: ENV_LOCAL_API_KEY.to_string(),
+        }),
+        None => config.without_api_key(),
+    }
+}
+
+/// The host provider kind and endpoint a `self` subagent child needs.
+///
+/// Derived from the route this run actually selected, not from the process
+/// default: in web, a session can choose a provider the server was not started
+/// with, and a child that ran on a different model than its parent was asked to
+/// would be a delegation to something else. A provider id this build did not
+/// make (a test's scripted endpoint) keeps the old behaviour and hands the
+/// child the process default, because an id the child cannot resolve would stop
+/// it for no reason.
+pub fn child_target(route: &ModelRoute) -> (String, Option<String>) {
+    match route.provider.as_str() {
+        "openai-compat" | "openai" => {
+            ("openai".to_string(), env_nonempty(agent_model_openai::ENV_BASE_URL))
+        }
+        "local" => ("local".to_string(), Some(local_base_url())),
+        "echo" => ("echo".to_string(), None),
+        _ => (env_provider(), env_nonempty(agent_model_openai::ENV_BASE_URL)),
+    }
+}
+
 /// Which task class each tier is meant to serve.
 ///
 /// This is the whole of the tier policy, in one table. `review` has no producer
@@ -305,7 +417,7 @@ mod tests {
     #[test]
     fn the_registry_names_every_kind_it_has_in_one_order() {
         let registry = ProviderRegistry::builtin();
-        assert_eq!(registry.kinds().collect::<Vec<_>>(), vec!["echo", "openai"]);
+        assert_eq!(registry.kinds().collect::<Vec<_>>(), vec!["echo", "local", "openai"]);
     }
 
     #[test]
@@ -314,7 +426,10 @@ mod tests {
             Ok(_) => panic!("no such kind"),
             Err(error) => error,
         };
-        assert_eq!(error.to_string(), "unknown AGENT_MODEL_PROVIDER 'gemini': use echo or openai");
+        assert_eq!(
+            error.to_string(),
+            "unknown AGENT_MODEL_PROVIDER 'gemini': use echo or local or openai"
+        );
     }
 
     #[test]
@@ -326,7 +441,45 @@ mod tests {
         assert_eq!(echo.len(), 1);
         let openai = registry.capabilities("openai").expect("openai is a kind");
         assert!(openai.iter().any(|cap| cap.as_str() == ModelCapability::TOOL_CALL));
+        let local = registry.capabilities("local").expect("local is a kind");
+        assert_eq!(local.len(), openai.len(), "the local kind is the same adapter");
         assert!(registry.capabilities("gemini").is_none());
+    }
+
+    #[test]
+    fn the_local_kind_records_the_model_and_the_default_endpoint() {
+        let selected = select_kind("local", Some("qwen3:8b")).expect("a named model builds");
+        assert_eq!(selected.route.provider, "local");
+        assert_eq!(selected.route.model, "qwen3:8b");
+        assert_eq!(selected.route.tier, ModelTier::Main);
+        assert_eq!(DEFAULT_LOCAL_BASE_URL, "http://127.0.0.1:11434/v1");
+    }
+
+    #[test]
+    fn a_local_config_without_a_key_sends_none_and_with_one_names_the_local_variable() {
+        let keyless = local_config(DEFAULT_LOCAL_BASE_URL.to_string(), "m".to_string(), None);
+        assert!(keyless.api_key().is_none(), "no key configured means no header");
+
+        let keyed = local_config(DEFAULT_LOCAL_BASE_URL.to_string(), "m".to_string(), Some("k"));
+        let secret = keyed.api_key().expect("a configured key keeps its reference");
+        assert_eq!(secret.name, ENV_LOCAL_API_KEY);
+        assert_ne!(secret.name, ENV_API_KEY, "the remote variable is not the local one");
+    }
+
+    #[test]
+    fn a_subagent_child_is_told_the_provider_the_route_selected() {
+        let echo = ModelRoute::new(ModelTier::Main, "echo", "echo");
+        assert_eq!(child_target(&echo), ("echo".to_string(), None));
+
+        let local = ModelRoute::new(ModelTier::Main, "local", "qwen3:8b");
+        // The endpoint is whatever this process resolved; asserting the helper
+        // against itself keeps a developer's own AGENT_LOCAL_BASE_URL from
+        // turning the test red for the wrong reason.
+        assert_eq!(child_target(&local), ("local".to_string(), Some(local_base_url())));
+
+        let openai = ModelRoute::new(ModelTier::Main, "openai-compat", "deepseek-flash");
+        let (kind, _) = child_target(&openai);
+        assert_eq!(kind, "openai", "the adapter id maps back to the host kind");
     }
 
     #[test]

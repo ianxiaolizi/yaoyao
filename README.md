@@ -17,7 +17,7 @@
 - 计划账本、结构化上下文、历史压缩
 - 文件、Git、MCP、subagent 工具
 - Windows AppContainer 执行后端
-- OpenAI-compatible 模型适配器
+- OpenAI-compatible 模型适配器（远端端点或本地 Ollama 类服务）
 - 本地离线 `echo` 模式
 
 ## 环境要求

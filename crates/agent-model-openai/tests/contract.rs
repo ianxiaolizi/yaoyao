@@ -229,6 +229,18 @@ fn provider_over(transport: FakeTransport) -> (OpenAiCompatProvider, Arc<FakeTra
     (provider, transport)
 }
 
+/// The same, for an endpoint that needs no credential: the secret source is
+/// still there, so a request that carried a key would show it.
+fn keyless_provider_over(transport: FakeTransport) -> (OpenAiCompatProvider, Arc<FakeTransport>) {
+    let transport = Arc::new(transport);
+    let provider = OpenAiCompatProvider::new(
+        config().without_api_key(),
+        Arc::new(FixedSecret::new(TEST_KEY)),
+        Arc::clone(&transport) as Arc<dyn Transport>,
+    );
+    (provider, transport)
+}
+
 /// A provider whose `GET /models` answers with `models_body`.
 fn catalog_provider(models_body: &str) -> (OpenAiCompatProvider, Arc<FakeTransport>) {
     provider_over(FakeTransport::models(models_body))
@@ -489,7 +501,7 @@ async fn a_discovered_capability_set_is_asked_for_once() {
     // The discovery really did go to the models endpoint.
     let seen = transport.requests();
     assert_eq!(seen[0].url, "https://api.example.com/models");
-    assert_eq!(seen[0].bearer_token, TEST_KEY);
+    assert_eq!(seen[0].bearer_token.as_deref(), Some(TEST_KEY));
 }
 
 #[test]
@@ -1075,13 +1087,37 @@ async fn provider_posts_to_the_configured_endpoint_with_a_bearer_token() {
     let requests = transport.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].url, "https://api.example.com/chat/completions");
-    assert_eq!(requests[0].bearer_token, TEST_KEY);
+    assert_eq!(requests[0].bearer_token.as_deref(), Some(TEST_KEY));
     // The streaming attempt carries no total deadline; it names the first-event
     // window it is under and the connect timeout the transport enforces.
     assert_eq!(requests[0].timeout_ms, 5_000);
     assert_eq!(requests[0].connect_timeout_ms, agent_model_openai::DEFAULT_CONNECT_TIMEOUT_MS);
     let sent: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
     assert_eq!(sent["messages"][0]["content"], "hi");
+}
+
+#[tokio::test]
+async fn a_keyless_endpoint_is_sent_no_bearer_credential() {
+    let (provider, transport) = keyless_provider_over(FakeTransport::body("data: [DONE]\n\n"));
+    let sink = RecordingSink::new();
+
+    provider.stream(&request(vec![user("hi")]), &sink).await.unwrap();
+
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].bearer_token, None, "a keyless endpoint gets no Authorization");
+}
+
+#[tokio::test]
+async fn capability_discovery_on_a_keyless_endpoint_carries_no_bearer_credential() {
+    let (provider, transport) =
+        keyless_provider_over(FakeTransport::models(r#"{"data":[{"id":"m"}]}"#));
+
+    provider.model_capabilities("m").await.unwrap();
+
+    let seen = transport.requests();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].bearer_token, None);
 }
 
 #[tokio::test]
@@ -1342,7 +1378,7 @@ async fn a_missing_credential_fails_closed_without_revealing_anything() {
 fn a_transport_request_debug_redacts_the_credential() {
     let request = TransportRequest {
         url: "https://api.example.com/chat/completions".to_string(),
-        bearer_token: TEST_KEY.to_string(),
+        bearer_token: Some(TEST_KEY.to_string()),
         body: b"{}".to_vec(),
         timeout_ms: 1_000,
         connect_timeout_ms: 500,
@@ -1386,11 +1422,12 @@ fn the_default_config_names_the_credential_instead_of_holding_it() {
     assert_eq!(config.stream_idle_timeout_ms, agent_model_openai::DEFAULT_STREAM_IDLE_TIMEOUT_MS);
     assert_eq!(agent_model_openai::DEFAULT_TIMEOUT_MS, 60_000, "the deprecated alias");
     assert_eq!(config.retries, agent_model_openai::DEFAULT_RETRIES);
-    assert_eq!(config.api_key.source, "env");
-    assert_eq!(config.api_key.name, agent_model_openai::ENV_API_KEY);
+    let api_key = config.api_key.expect("the default config names a credential");
+    assert_eq!(api_key.source, "env");
+    assert_eq!(api_key.name, agent_model_openai::ENV_API_KEY);
     // The credential is a reference: there is nowhere in this struct to put a
     // value, which is the point.
-    assert_eq!(config.api_key.name, "AGENT_MODEL_API_KEY");
+    assert_eq!(api_key.name, "AGENT_MODEL_API_KEY");
 }
 
 // ---------------------------------------------------------------------------

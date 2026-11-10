@@ -38,9 +38,18 @@ struct Server {
 
 impl Server {
     fn start() -> Server {
+        Self::start_with(&[])
+    }
+
+    /// The same server, with these extra environment variables.
+    ///
+    /// The three local-model variables are removed by default so a developer
+    /// whose shell exports them does not change what every test here sees.
+    fn start_with(extra_env: &[(&str, &str)]) -> Server {
         let data = tempfile::tempdir().expect("data dir");
         let workspace = tempfile::tempdir().expect("workspace dir");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_agent"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agent"));
+        command
             .args(["web", "--port", "0"])
             .env("AGENT_DATA_DIR", data.path())
             .env("AGENT_WORKSPACE_DIR", workspace.path())
@@ -48,10 +57,15 @@ impl Server {
             .env_remove(ENV_USER_CONFIG)
             .env_remove(ENV_MANAGED_POLICY)
             .env_remove("AGENT_SANDBOX")
+            .env_remove("AGENT_LOCAL_BASE_URL")
+            .env_remove("AGENT_LOCAL_MODEL")
+            .env_remove("AGENT_LOCAL_API_KEY")
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn agent web");
+            .stderr(Stdio::piped());
+        for (name, value) in extra_env {
+            command.env(name, value);
+        }
+        let mut child = command.spawn().expect("spawn agent web");
 
         // Reading on a thread and timing the receive is what turns "the server
         // never printed a URL" into a failure instead of a hang.
@@ -309,6 +323,34 @@ fn a_session_lives_through_the_web_surface() {
     // Deleting what is already gone is a 404 about the id, not a crash.
     let (status, _) = server.delete(&format!("/api/sessions/{id}"));
     assert_eq!(status, 404);
+}
+
+#[test]
+fn a_local_model_is_offered_and_chosen_like_any_other() {
+    // A model name in the environment is the whole configuration for the common
+    // case: the page lists the Ollama endpoint and a session can switch to it
+    // without restarting the server.
+    let server = Server::start_with(&[("AGENT_LOCAL_MODEL", "qwen3:8b")]);
+
+    let (status, text) = server.get("/api/meta");
+    assert_eq!(status, 200);
+    let meta = body(&text);
+    assert!(meta.contains("\"provider\":\"local\""), "the local provider is listed: {meta}");
+    assert!(meta.contains("本地 · qwen3:8b"), "its label names the model: {meta}");
+
+    let id = "web-e2e-local";
+    let (status, text) = server.post(
+        &format!("/api/sessions/{id}/model"),
+        json!({ "v": 1, "provider": "local", "model": "qwen3:8b" }),
+    );
+    assert_eq!(status, 200, "choosing the local model failed: {text}");
+    assert!(body(&text).contains("\"provider\":\"local\""), "the choice is echoed back: {text}");
+
+    // The choice is a session fact, not a page-local one: it is written into
+    // the log the terminal reads.
+    let (status, text) = server.get(&format!("/api/sessions/{id}"));
+    assert_eq!(status, 200, "the session summary failed: {text}");
+    assert!(body(&text).contains("qwen3:8b"), "the summary names the model: {text}");
 }
 
 #[test]

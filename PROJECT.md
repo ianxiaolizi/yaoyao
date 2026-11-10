@@ -132,12 +132,22 @@ powershell -ExecutionPolicy Bypass -File scripts\test.ps1   # fmt + clippy + 全
 
 | 变量 | 说明 |
 |---|---|
-| `AGENT_MODEL_PROVIDER` | `echo`（默认）或 `openai` |
+| `AGENT_MODEL_PROVIDER` | `echo`（默认）、`local` 或 `openai` |
 | `AGENT_MODEL_BASE_URL` | 端点基址，**不含** `/chat/completions`，如 `https://api.deepseek.com` |
 | `AGENT_MODEL_NAME` | 模型名，如 `deepseek-flash` |
 | `AGENT_MODEL_API_KEY` | 凭据。只以 `SecretRef` 形式进配置，运行时经 `EnvSecretProvider` 解析，**不落盘、不进事件、不进日志** |
 
 > `crates/agent-model-openai/src/config.rs` 里的 `ENV_*` 常量装的是**变量名**，不是值。把 base URL / 模型名 / key 的字面值填进去，等于让 `from_env()` 去找一个以该字面值为名的环境变量：配置直接失败，且 key 明文留在受版本控制的源码里。值只经环境变量传递。
+
+接本地模型（Ollama，或任何 OpenAI 兼容服务）：
+
+| 变量 | 说明 |
+|---|---|
+| `AGENT_LOCAL_BASE_URL` | 本地端点基址，默认 `http://127.0.0.1:11434/v1`（Ollama 的 OpenAI 兼容端口） |
+| `AGENT_LOCAL_MODEL` | 服务端的模型名，如 `qwen3:8b` |
+| `AGENT_LOCAL_API_KEY` | 可选。本地服务通常不要；不设时请求不带 `Authorization` 头 |
+
+本地端点是独立的 provider kind（`AGENT_MODEL_PROVIDER=local`，或 web 里按会话选择）。`AGENT_LOCAL_MODEL` 一设，`agent web` 的模型菜单就在远端之外多一项「本地 · <模型名>」；选择写进会话日志，下一轮生效，正在跑的回合不受影响。服务可以先于或晚于 web 进程启动，菜单只按配置列出，不做可达性探测。
 
 `AGENT_TOOL_SECRETS`（逗号分隔的变量名，可选）决定工具参数里可以引用哪些密钥：模型或脚本在参数里写 `secret://env/<NAME>`，网关只在调用真正执行时解析，并把解析值从结果与 provider 错误里按精确串擦掉；事件、审批摘要与导出里只有引用。用引用的调用一律先停下来要一次审批（已有覆盖该能力的授权则直接跑）。没设这个变量时，任何引用都被拒绝（`CONTRACT.md` §7 #121）。
 

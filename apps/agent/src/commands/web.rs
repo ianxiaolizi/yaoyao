@@ -23,14 +23,14 @@ const DEFAULT_WEB_PORT: u16 = 7431;
 /// `web --help`: what starting the server would do, without starting it.
 fn print_web_help() {
     println!(
-        "Usage: agent web [--port <n>] [--provider <echo|openai>] [--model <name>]\n\n\
+        "Usage: agent web [--port <n>] [--provider <echo|local|openai>] [--model <name>]\n\n\
          Serve the web GUI on loopback. The URL is printed with its one-time\n\
          access token in the fragment; open it as printed, because a URL without\n\
          the token cannot talk to the API. The process stays in the foreground\n\
          until Ctrl-C.\n\n\
          Options:\n  \
          --port <n>                    Listen on this port (default: {port})\n  \
-         --provider <echo|openai>      Model provider (default: AGENT_MODEL_PROVIDER, else echo)\n  \
+         --provider <echo|local|openai> Model provider (default: AGENT_MODEL_PROVIDER, else echo)\n  \
          --model <name>                Ask the provider for this model\n\n\
          The GUI is a view over the same session log the CLI writes: turns it\n\
          starts land in that log, and a session the CLI ran reads back here.",
@@ -43,13 +43,24 @@ fn print_web_help() {
 /// Offered rather than hardcoded by the page: a provider is listed only when
 /// this process could actually build it, so the composer never shows a choice
 /// whose only possible outcome is an error. The echo stub is always available;
-/// the HTTP adapter is listed when its endpoint is configured.
+/// the local endpoint is listed when a model names it; the HTTP adapter is
+/// listed when its endpoint is configured.
 fn model_options(resolved_model: Option<&str>) -> Vec<agent_web::ModelOption> {
     let mut options = vec![agent_web::ModelOption {
         provider: "echo".to_string(),
         model: None,
         label: "echo".to_string(),
     }];
+    // The local server can be started after this process: the option is listed
+    // from configuration (a model name), not from a reachability probe, so
+    // starting Ollama later does not require restarting the page.
+    if let Some(model) = agent::providers::local_model() {
+        options.push(agent_web::ModelOption {
+            provider: "local".to_string(),
+            label: format!("本地 · {model}"),
+            model: Some(model),
+        });
+    }
     if let Ok(config) = agent_model_openai::OpenAiCompatConfig::from_env() {
         // The configuration's model wins over the environment's for the same
         // reason it does in `providers::select_kind`: a run must have exactly
@@ -135,14 +146,18 @@ pub(crate) async fn web(args: &Args) {
         eprintln!("model provider: {error}");
         std::process::exit(EXIT_DID_NOT_RUN);
     }
-    let model_label = if provider == "echo" {
-        "echo".to_string()
-    } else {
-        resolved
+    let model_label = match provider.as_str() {
+        "echo" => "echo".to_string(),
+        "local" => resolved
+            .model
+            .clone()
+            .or_else(agent::providers::local_model)
+            .unwrap_or_else(|| provider.clone()),
+        _ => resolved
             .model
             .clone()
             .or_else(|| std::env::var(agent_model_openai::ENV_MODEL_NAME).ok())
-            .unwrap_or_else(|| provider.clone())
+            .unwrap_or_else(|| provider.clone()),
     };
 
     let meta = agent_web::Meta {

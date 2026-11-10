@@ -48,7 +48,11 @@ pub struct OpenAiCompatConfig {
     /// Default model, used when the request carries no `model_route`.
     pub model: String,
     /// Where to find the credential — never the credential itself.
-    pub api_key: SecretRef,
+    ///
+    /// `None` means this endpoint needs no credential and the request is sent
+    /// without an `Authorization` header. A local server is the reason this is
+    /// optional; a remote vendor that wants a key keeps the reference.
+    pub api_key: Option<SecretRef>,
     /// How long establishing a connection may take, in milliseconds.
     pub connect_timeout_ms: u64,
     /// How long the endpoint may take to return response headers, in
@@ -75,7 +79,7 @@ impl OpenAiCompatConfig {
             provider_id: DEFAULT_PROVIDER_ID.to_string(),
             base_url: base_url.into().trim_end_matches('/').to_string(),
             model: model.into(),
-            api_key: SecretRef { source: "env".to_string(), name: ENV_API_KEY.to_string() },
+            api_key: Some(SecretRef { source: "env".to_string(), name: ENV_API_KEY.to_string() }),
             connect_timeout_ms: DEFAULT_CONNECT_TIMEOUT_MS,
             first_event_timeout_ms: DEFAULT_FIRST_EVENT_TIMEOUT_MS,
             stream_idle_timeout_ms: DEFAULT_STREAM_IDLE_TIMEOUT_MS,
@@ -102,7 +106,18 @@ impl OpenAiCompatConfig {
 
     /// Resolve the credential from somewhere other than the `env` backend.
     pub fn with_api_key_secret(mut self, api_key: SecretRef) -> Self {
-        self.api_key = api_key;
+        self.api_key = Some(api_key);
+        self
+    }
+
+    /// Send no credential at all.
+    ///
+    /// For an endpoint that authenticates by reachability alone — a local
+    /// server on loopback is the common case. The request carries no
+    /// `Authorization` header rather than an empty one, so a server that
+    /// treats a malformed credential as a failed attempt is not asked to.
+    pub fn without_api_key(mut self) -> Self {
+        self.api_key = None;
         self
     }
 
@@ -149,8 +164,8 @@ impl OpenAiCompatConfig {
 
     /// The credential reference, for error messages that name a secret without
     /// revealing one.
-    pub fn api_key(&self) -> &SecretRef {
-        &self.api_key
+    pub fn api_key(&self) -> Option<&SecretRef> {
+        self.api_key.as_ref()
     }
 
     /// The full chat-completions URL.

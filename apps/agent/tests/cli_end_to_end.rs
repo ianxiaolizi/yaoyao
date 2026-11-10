@@ -1113,7 +1113,7 @@ fn web_names_the_model_provider_and_refuses_one_it_cannot_build() {
 
     let help = ran(data.path(), workspace.path(), &["web", "--help"]);
     assert!(help.ok, "{}", help.err);
-    assert!(help.out.contains("--provider <echo|openai>"), "{}", help.out);
+    assert!(help.out.contains("--provider <echo|local|openai>"), "{}", help.out);
     assert!(help.out.contains("--model <name>"), "{}", help.out);
 
     let refused = ran(data.path(), workspace.path(), &["web", "--provider", "nope"]);

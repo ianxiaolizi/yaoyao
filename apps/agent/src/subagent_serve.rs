@@ -113,7 +113,7 @@ struct Options {
     child_session: SessionId,
     workspace_root: PathBuf,
     data_dir: PathBuf,
-    /// The provider kind this build knows: `echo` or `openai`.
+    /// The provider kind this build knows: `echo`, `local` or `openai`.
     provider_kind: String,
     model: Option<String>,
     base_url: Option<String>,
@@ -417,9 +417,32 @@ fn provider(options: &Options) -> Result<SelectedProvider, String> {
                 route,
             })
         }
-        other => {
-            Err(format!("--provider is '{other}'; this build runs a child on 'echo' or 'openai'"))
+        "local" => {
+            let base_url = options.base_url.clone().ok_or_else(|| {
+                "--provider local needs --base-url; the child reads no configuration".to_string()
+            })?;
+            let model = options.model.clone().ok_or_else(|| {
+                "--provider local needs --model; the child reads no configuration".to_string()
+            })?;
+            // A local endpoint on loopback needs no credential; one that does
+            // gets it through the same one-name environment exception the
+            // parent used to admit it.
+            let config = providers::local_config(
+                base_url,
+                model.clone(),
+                providers::local_api_key().as_deref(),
+            );
+            let route = ModelRoute::new(ModelTier::Main, config.provider_id.clone(), model);
+            let secrets = Arc::new(EnvSecretProvider::new([providers::ENV_LOCAL_API_KEY]));
+            let transport = Arc::new(ReqwestTransport::new().map_err(|error| error.to_string())?);
+            Ok(SelectedProvider {
+                provider: Arc::new(OpenAiCompatProvider::new(config, secrets, transport)),
+                route,
+            })
         }
+        other => Err(format!(
+            "--provider is '{other}'; this build runs a child on 'echo', 'local' or 'openai'"
+        )),
     }
 }
 

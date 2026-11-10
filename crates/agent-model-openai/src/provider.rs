@@ -80,11 +80,17 @@ impl ModelProvider for OpenAiCompatProvider {
         request: &ModelRequest,
         sink: &dyn ModelStreamSink,
     ) -> Result<ModelResponse, ModelProviderError> {
-        // A missing credential names the reference, never the value.
-        let key = self
-            .secrets
-            .resolve(self.config.api_key())
-            .map_err(|e| ModelProviderError::Unavailable(e.to_string()))?;
+        // A missing credential names the reference, never the value. A config
+        // that names no reference is a keyless endpoint: the header is left off
+        // instead of carrying an empty credential.
+        let key = match self.config.api_key() {
+            Some(secret) => Some(
+                self.secrets
+                    .resolve(secret)
+                    .map_err(|e| ModelProviderError::Unavailable(e.to_string()))?,
+            ),
+            None => None,
+        };
 
         let body = wire::chat_request(&self.config, request)
             .map_err(|e| ModelProviderError::Protocol(e.to_string()))?;
@@ -99,7 +105,7 @@ impl ModelProvider for OpenAiCompatProvider {
         // loop a connection problem, which is exactly what is worth repeating.
         let mut attempt = 0;
         loop {
-            match self.run_attempt(request, sink, &key, &body, &requested_model).await {
+            match self.run_attempt(request, sink, key.as_deref(), &body, &requested_model).await {
                 Err(error) if attempt < self.config.retries && is_retryable(&error) => {
                     // A second attempt only makes sense while the failure could
                     // plausibly answer differently — see `is_retryable`.
@@ -158,7 +164,10 @@ impl OpenAiCompatProvider {
     /// caller turns that into an explicit bundled-or-fallback answer, so a
     /// malformed catalog can never become a silent zero-token budget.
     async fn discover_capabilities(&self, model: &str) -> Option<ModelCapabilities> {
-        let key = self.secrets.resolve(self.config.api_key()).ok()?;
+        let key = match self.config.api_key() {
+            Some(secret) => Some(self.secrets.resolve(secret).ok()?),
+            None => None,
+        };
         let response = self
             .transport
             .get(TransportRequest {
@@ -187,7 +196,7 @@ impl OpenAiCompatProvider {
         &self,
         request: &ModelRequest,
         sink: &dyn ModelStreamSink,
-        key: &str,
+        key: Option<&str>,
         body: &[u8],
         requested_model: &str,
     ) -> Result<ModelResponse, ModelProviderError> {
@@ -199,7 +208,7 @@ impl OpenAiCompatProvider {
             first_event,
             self.transport.post(TransportRequest {
                 url: self.config.chat_completions_url(),
-                bearer_token: key.to_string(),
+                bearer_token: key.map(str::to_string),
                 body: body.to_vec(),
                 timeout_ms: self.config.first_event_timeout_ms,
                 connect_timeout_ms: self.config.connect_timeout_ms,

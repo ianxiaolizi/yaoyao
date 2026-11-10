@@ -86,7 +86,7 @@ pub struct Meta {
 /// One model a session may be switched to.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ModelOption {
-    /// The provider name the host builds from — `echo` or `openai`.
+    /// The provider name the host builds from — `echo`, `local` or `openai`.
     pub provider: String,
     /// The model name to ask it for. Absent means "the provider's own default",
     /// which is a complete choice: naming a provider is enough.

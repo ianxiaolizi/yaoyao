@@ -934,13 +934,18 @@ pub async fn assemble_over(
     // must be told on its command line (CONTRACT §7 #136). The program is this
     // executable, so the child is the same build the parent is; a binary that
     // cannot name itself starts no `self` child rather than guessing a path.
+    // The child is told the provider this run selected, not the process
+    // default: a web session may have chosen a different provider from the one
+    // the server started with, and a delegation must not quietly fall back to
+    // another model.
+    let (child_provider, child_base_url) = providers::child_target(&selected.route);
     let self_facts = subagents::SelfFacts {
         program: std::env::current_exe().ok(),
         workspace_root: workspace_root.clone(),
         data_dir: data_dir.clone(),
-        provider_kind: providers::env_provider(),
+        provider_kind: child_provider,
         model: Some(selected.route.model.clone()),
-        base_url: std::env::var(agent_model_openai::ENV_BASE_URL).ok(),
+        base_url: child_base_url,
         network_allowed,
         judgment: arm.as_flag(),
         policy: policy.clone(),
