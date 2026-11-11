@@ -235,8 +235,9 @@ node scripts/gui/smoke.mjs
   站点 allowlist 约束，后者不受站点列表约束。
 - 真实 OpenAI-compatible 端点的 3 次 `kernel_eval` 必须产生并保存报告，且全部任务通过，
   才可称为 personal build ready。2026-11-10 的 3 次全量报告为 36/36 通过，报告在
-  `%LOCALAPPDATA%\yaoyao-agent\eval\`；真实模型评测门已过，其余验收项（新机器 setup、
-  真实任务重启与审批续跑、备份不泄密）仍以对应脚本或手工记录为准。
+  `%LOCALAPPDATA%\yaoyao-agent\eval\`；2026-11-12 的真机验收通过了「审批挂起 → 重启 →
+  续跑且不重复派发」与「检查失败 → 修复 → 复跑通过」两条流程（证据在项目工作区
+  `03_EVIDENCE/2026-11-12_个人模式验收/`）。新机器 `setup.ps1` 与重建便携包仍未记录。
 - 公网监听、账号、租户、配额、计费和多租户隔离不在个人模式范围内。
 
 ## 验证状态
