@@ -239,7 +239,7 @@ node scripts/gui/smoke.mjs
   续跑且不重复派发」与「检查失败 → 修复 → 复跑通过」两条流程（证据在项目工作区
   `03_EVIDENCE/2026-11-12_个人模式验收/`）。便携包已于 2026-11-12 重建并通过 `--help`
   冒烟；`setup.ps1` 已做目录级模拟，备份/诊断已复跑且未检出 key；GUI 审批卡已截图
-  确认，物理新机器与 GUI 起轮首单仍未验证。
+  确认，GUI 起轮首单已走通，物理新机器仍未验证。
 - 公网监听、账号、租户、配额、计费和多租户隔离不在个人模式范围内。
 
 ## 验证状态
@@ -256,6 +256,8 @@ node scripts/gui/smoke.mjs
 | 第三方 MCP | 已跑 | `mcp_third_party` 使用 npm 与真实 stdio server |
 | GUI smoke / perf | 已跑 | GUI smoke 174 PASS / 0 FAIL；AppContainer 能力清单与性能门通过 |
 | GUI 审批卡目视 | 已跑 | 2026-11-12 headless Edge 截图：四个决定、TTL、`app-container` / `deepseek-flash`，0 页面错误 |
+| GUI 起轮首单 | 已跑 | 2026-11-12 headless Edge：新任务 → `shell.run` 审批卡 → 页面点「允许一次」→ 续跑并交付；状态为「已交付·未验证」（`coding` 档无 `[completion]` 判据） |
+
 ## 安全边界
 
 - 不要将 `shell.run` 暴露给不可信用户。
