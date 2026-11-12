@@ -238,7 +238,8 @@ node scripts/gui/smoke.mjs
   `%LOCALAPPDATA%\yaoyao-agent\eval\`；2026-11-12 的真机验收通过了「审批挂起 → 重启 →
   续跑且不重复派发」与「检查失败 → 修复 → 复跑通过」两条流程（证据在项目工作区
   `03_EVIDENCE/2026-11-12_个人模式验收/`）。便携包已于 2026-11-12 重建并通过 `--help`
-  冒烟；新机器 `setup.ps1` 与备份/诊断复核仍未记录。
+  冒烟；`setup.ps1` 已做目录级模拟，备份/诊断已复跑且未检出 key；物理新机器与 GUI
+  人工目视仍未验证。
 - 公网监听、账号、租户、配额、计费和多租户隔离不在个人模式范围内。
 
 ## 验证状态
@@ -251,7 +252,7 @@ node scripts/gui/smoke.mjs
 | TTY 下 stdin 与工具子进程审批回归 | 已跑 | `agent-tools-fs` stdin 测试与 `security_regression` 审批回归 |
 | 真实 OpenAI-compatible endpoint | 已跑，通过 | 2026-11-10 3 次全量 `kernel_eval` 为 36/36；报告在 `%LOCALAPPDATA%\yaoyao-agent\eval\` |
 | AppContainer live | 已跑 | `scripts\sandbox-live.ps1 -DebugBuild -Jobs 1`：受限进程、stdin/stdout、内核拒绝、文件/Git 与 headless Edge 渲染通过 |
-| 真实公网 `web.request` | 未跑 | 需要显式运行对应 live 测试 |
+| 真实公网 `web.request` | 已跑，通过 | `agent-tools-web` live 测试 1 passed；CLI `coding-online` 读取 `https://example.com/` 返回 HTTP 200 |
 | 第三方 MCP | 已跑 | `mcp_third_party` 使用 npm 与真实 stdio server |
 | GUI smoke / perf | 已跑 | GUI smoke 174 PASS / 0 FAIL；AppContainer 能力清单与性能门通过 |
 ## 安全边界

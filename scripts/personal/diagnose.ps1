@@ -7,6 +7,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+# The binary refuses a data directory inside the model-writable workspace. When
+# the caller has no workspace selected, use the repository as a neutral one so
+# the bundle does not depend on whatever directory the script was launched from.
+if (-not $env:AGENT_WORKSPACE_DIR) { $env:AGENT_WORKSPACE_DIR = $repo }
 $exe = Join-Path $repo 'target\debug\agent.exe'
 if (-not $DataDir) {
     $DataDir = if ($env:AGENT_DATA_DIR) { $env:AGENT_DATA_DIR } elseif ($env:LOCALAPPDATA) {

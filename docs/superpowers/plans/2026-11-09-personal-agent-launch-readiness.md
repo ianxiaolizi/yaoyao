@@ -12,7 +12,7 @@
 
 ## Status (2026-11-12)
 
-Tasks 1–6 are implemented. Task 7's documentation and CI self-test steps are in place; the real-model gate now passes at 36/36 (3 runs × 12 fixtures on `deepseek-flash`, report under `%LOCALAPPDATA%\yaoyao-agent\eval\`). Task 7 Step 3's restart/approval acceptance passed on 2026-11-12 for the approval-yield/resume and failure-repair flows (evidence bundle `03_EVIDENCE/2026-11-12_个人模式验收/` in the project workspace); the fresh-machine `setup.ps1` path and the backup/diagnostics recheck are still unrecorded; the portable package was rebuilt on 2026-11-12 and its `agent.exe --help` smoke passed.
+Tasks 1–6 are implemented. Task 7's documentation and CI self-test steps are in place; the real-model gate now passes at 36/36 (3 runs × 12 fixtures on `deepseek-flash`, report under `%LOCALAPPDATA%\yaoyao-agent\eval\`). Task 7 Step 3's restart/approval acceptance passed on 2026-11-12 for the approval-yield/resume and failure-repair flows (evidence bundle `03_EVIDENCE/2026-11-12_个人模式验收/` in the project workspace); `setup.ps1` passed a directory-level simulation in a throwaway repo (not a physical fresh machine); backup/diagnostics were rechecked with no key in either bundle; the portable package was rebuilt on 2026-11-12 and its `agent.exe --help` smoke passed. GUI visual acceptance remains unrecorded.
 
 Fixes found while running the gate: AppContainer PowerShell cwd and execution policy, and the eval continuation (both `88885bf`); configuration validation now precedes backend probing (`004dddc`).
 
