@@ -70,8 +70,13 @@ if ($stale) {
 
 $cargo = Get-Command cargo -ErrorAction SilentlyContinue
 if (-not $cargo) { throw 'package: cargo is not installed' }
-if ((Invoke-Native $cargo.Source @('build', '--release', '-p', 'agent')) -ne 0) {
-    throw 'package: cargo build --release -p agent failed'
+Push-Location $repo
+try {
+    if ((Invoke-Native $cargo.Source @('build', '--release', '-p', 'agent')) -ne 0) {
+        throw 'package: cargo build --release -p agent failed'
+    }
+} finally {
+    Pop-Location
 }
 if (-not (Test-Path -LiteralPath $releaseExe -PathType Leaf)) { throw "package: missing $releaseExe" }
 
