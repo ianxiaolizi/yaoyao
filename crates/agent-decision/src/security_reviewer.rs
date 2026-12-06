@@ -41,11 +41,14 @@ use crate::rule::RuleDecisionProvider;
 /// delivery is blocked — the same outcome an unreadable answer gets.
 pub const REVIEW_TIMEOUT: Duration = Duration::from_millis(1500);
 
-/// Build the reviewer over `backend`, or `None` when there is none.
+/// Build a reviewer over `backend`, or `None` when there is none.
 ///
-/// A build with no sidecar has no independent reviewer, and that is recorded as
-/// "nobody asked": a high-risk task then has no security evidence and the
-/// completion gate refuses it, rather than treating silence as a pass.
+/// This is the *model* reviewer. A caller with no sidecar still has an
+/// independent reviewer available — [`crate::rule_reviewer::RuleSecurityReviewer`]
+/// — and the shipped app always installs one, so `None` here means "no model to
+/// ask", not "nothing will be asked". A caller that installs neither records no
+/// security evidence, and the completion gate then refuses a high-risk task
+/// rather than reading silence as a pass (CONTRACT §7 #183, #202).
 pub fn reviewer_for(
     backend: Option<Arc<dyn FastDecisionProvider>>,
 ) -> Option<Arc<dyn SecurityReviewer>> {
@@ -123,7 +126,7 @@ impl SecurityReviewer for BrokerReviewer {
         };
         let failure = verdict.refusal();
         SecurityReviewReport {
-            evidence: evidence(&input, &route, status),
+            evidence: evidence(&input, &route, Some(&route), status),
             verdict: Some(verdict),
             failure_kind: failure,
         }
@@ -137,7 +140,11 @@ fn report_of(
     status: EvidenceStatus,
     failure_kind: Option<String>,
 ) -> SecurityReviewReport {
-    SecurityReviewReport { verdict: None, evidence: evidence(input, route, status), failure_kind }
+    SecurityReviewReport {
+        verdict: None,
+        evidence: evidence(input, route, Some(route), status),
+        failure_kind,
+    }
 }
 
 /// The evidence one review leaves behind.
@@ -145,7 +152,15 @@ fn report_of(
 /// `verifier_identity` names the reviewer family and its route, and
 /// `verifier_context_hash` is the digest of exactly what was handed over, so a
 /// recorded verdict can be matched to an input without storing the input.
-fn evidence(input: &SecurityReviewInput, route: &str, status: EvidenceStatus) -> Evidence {
+///
+/// `verifier_model` is `None` for a reviewer that is a rulebook: naming a model
+/// that was not asked would be the log claiming a backend that never ran.
+pub(crate) fn evidence(
+    input: &SecurityReviewInput,
+    route: &str,
+    verifier_model: Option<&str>,
+    status: EvidenceStatus,
+) -> Evidence {
     Evidence {
         check_id: format!("security/{}", EventId::new().as_str()),
         task_revision: input.task_revision,
@@ -165,7 +180,7 @@ fn evidence(input: &SecurityReviewInput, route: &str, status: EvidenceStatus) ->
         environment_hash: None,
         verifier_identity: format!("security_reviewer:{route}"),
         verifier_process: None,
-        verifier_model: Some(route.to_string()),
+        verifier_model: verifier_model.map(str::to_string),
         verifier_context_hash: Some(input.input_hash()),
         input_manifest_hash: None,
         authorization_source: "profile.security".to_string(),
@@ -194,6 +209,14 @@ mod tests {
             intent_summary: "clean the build directory".to_string(),
             highest_risk: agent_protocol::permission::RiskLevel::L3,
             action_digests: vec!["a".repeat(64)],
+            actions: vec![agent_protocol::security_review::ReviewedAction {
+                tool: "shell.run".to_string(),
+                risk: agent_protocol::permission::RiskLevel::L3,
+                targets: vec![
+                    r#"{"kind":"command","program":"powershell","args":["cargo clean"]}"#
+                        .to_string(),
+                ],
+            }],
             change_manifest_hash: Some("h".to_string()),
             evidence_refs: vec!["verification/2".to_string()],
             untrusted_input_refs: Vec::new(),
@@ -331,7 +354,7 @@ mod tests {
     #[test]
     fn the_pack_is_the_family_the_protocol_names() {
         assert_eq!(pack::pack().family.as_str(), "security_review");
-        assert_eq!(pack::pack().version, "security/1");
+        assert_eq!(pack::pack().version, "security/2");
     }
 
     /// The reviewer is a reader, not an actor: what it is asked is one closed
@@ -361,6 +384,7 @@ mod tests {
             keys,
             [
                 "action_digests",
+                "actions",
                 "change_manifest_hash",
                 "evidence_refs",
                 "highest_risk",
@@ -370,7 +394,8 @@ mod tests {
                 "task_revision",
                 "untrusted_input_refs",
             ],
-            "the reviewer is handed references and digests, never a tool call or its output"
+            "the reviewer is handed target references and digests, never a tool's arguments or \
+             its output"
         );
     }
 

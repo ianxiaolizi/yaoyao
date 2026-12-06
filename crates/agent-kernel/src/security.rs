@@ -31,6 +31,7 @@ use agent_protocol::evidence::{Evidence, EvidenceKind, EvidenceStatus};
 use agent_protocol::ids::{EventId, RunId, SchemaVersion, SessionId, TurnId};
 use agent_protocol::permission::{ActionTarget, RiskLevel};
 use agent_protocol::permissions::PolicyDecision;
+use agent_protocol::security_review::ReviewedAction;
 use chrono::Utc;
 
 use crate::completion;
@@ -142,6 +143,7 @@ pub fn review_input(session_id: &SessionId, events: &[StoredEvent]) -> Option<Se
         intent_summary: summarise(&actions),
         highest_risk: highest,
         action_digests: digests(&actions),
+        actions: reviewed_actions(&actions),
         change_manifest_hash: latest_changes_hash(events),
         evidence_refs: check_refs(events),
         untrusted_input_refs: untrusted_refs(events),
@@ -179,6 +181,31 @@ fn digests(actions: &[PermissionDecisionRecord]) -> Vec<String> {
         .iter()
         .filter(|record| seen.insert(record.action.digest.clone()))
         .map(|record| record.action.digest.clone())
+        .collect()
+}
+
+/// The actions themselves, as tool, risk and target references.
+///
+/// The targets are the canonical [`ActionTarget`] renderings the permission
+/// ledger already wrote: a path, a program and its working directory, a host.
+/// They are references, not values — no argument, no file content, no output —
+/// so a rulebook can answer "did this task name a credential path" without any
+/// text a page could have written.
+fn reviewed_actions(actions: &[PermissionDecisionRecord]) -> Vec<ReviewedAction> {
+    let mut seen = BTreeSet::new();
+    actions
+        .iter()
+        .filter(|record| seen.insert(record.action.digest.clone()))
+        .map(|record| ReviewedAction {
+            tool: record.action.tool_name.clone(),
+            risk: record.action.risk,
+            targets: record
+                .action
+                .targets
+                .iter()
+                .map(|target| serde_json::to_string(target).unwrap_or_default())
+                .collect(),
+        })
         .collect()
 }
 
@@ -538,6 +565,14 @@ mod tests {
         assert_eq!(input.policy_version, "policy-7");
         assert_eq!(input.change_manifest_hash.as_deref(), Some("changes-1"));
         assert_eq!(input.action_digests, vec!["digest-l3-allow".to_string()]);
+        assert_eq!(input.actions.len(), 1, "the action itself is named, not only hashed");
+        assert_eq!(input.actions[0].tool, "fs.write");
+        assert_eq!(input.actions[0].risk, RiskLevel::L3);
+        assert!(
+            input.actions[0].targets[0].contains(r#""kind":"workspace_path""#),
+            "a target is a canonical reference, not content: {:?}",
+            input.actions[0].targets
+        );
         assert!(!input.untrusted_input_refs.is_empty(), "the web read is named as untrusted input");
         let rendered = serde_json::to_string(&input).unwrap();
         assert!(

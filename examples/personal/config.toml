@@ -53,3 +53,45 @@ allow = ["fs.read", "memory.read", "network.request"]
 shell = "deny"
 network = "ask"
 workspace_write = false
+
+# Full authority for one trusted person on one trusted machine.
+#
+# No approval is ever raised by this profile: `shell = "allow"` and
+# `network = "allow"` are policy answers, not approvals, so the run never stops
+# to ask. What still holds the line:
+#
+#   * `AGENT_SANDBOX=app-container` is required — `local` refuses to start a
+#     process at this risk rather than running it as your user;
+#   * the workspace boundary still refuses writes outside the root;
+#   * the security review runs as a rulebook (agent-decision's `rules/1`), not
+#     a model: it refuses a task that named a credential path, or that ran a
+#     URL-carrying command after reading untrusted text.
+#
+# The confirmation this profile asks for happens once, before the run: the
+# `[completion]` command below is the statement of what "done" means. Replace it
+# with the check that actually proves the work.
+#
+# Under AppContainer that command can only read what the sandbox was granted:
+# grant the toolchain and `%USERPROFILE%\.cargo` with `agent sandbox setup
+# --readonly`, or the check ends as a startup failure (which is reported as a
+# failed check, never as a pass).
+[profiles.autonomous.tools]
+allow = [
+  "fs.read",
+  "fs.write",
+  "git.status",
+  "memory.read",
+  "memory.write",
+  "process.spawn",
+  "network.request",
+]
+
+[profiles.autonomous.policy]
+shell = "allow"
+network = "allow"
+workspace_write = true
+
+[profiles.autonomous.completion]
+kind = "command"
+command = "cargo test --workspace"
+interval_steps = 5

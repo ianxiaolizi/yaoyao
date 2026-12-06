@@ -105,7 +105,7 @@ cargo run -p agent -- ask "hello"
 ## 个人配置档位
 
 个人模板在 `examples/personal/config.toml`，提供 `safe`、`coding`、
-`coding-online` 和 `research` 四个档位。把配置放到模型不可写的位置，再选择档位：
+`coding-online`、`research` 和 `autonomous` 五个档位。把配置放到模型不可写的位置，再选择档位：
 
 ```powershell
 $env:AGENT_USER_CONFIG = "$env:LOCALAPPDATA\yaoyao-agent\personal-config.toml"
@@ -119,6 +119,30 @@ cargo run -p agent -- --profile coding ask "hello"
 `coding-online` 另外允许只读的 `web.request`，其可访问源仍由用户配置的
 `[network] allow` 限定；它不会被解释成命令的 origin allowlist。不需要联网时继续用
 `coding` + `deny`。
+
+### 全权档位（`autonomous`）
+
+`autonomous` 不在任何一步停下来问：`shell = "allow"`、`network = "allow"` 是策略答案，
+不是审批，所以运行不会停在一张没人看的卡片上，也不会因为「等审批」而半个任务挂在那里。
+它换掉的是审批，不是边界：
+
+- `AGENT_SANDBOX=app-container` 仍然必需——`local` 对这种风险直接拒绝执行，不会以你的身份跑；
+- 工作区边界仍拒绝越界写入；
+- B9 的独立审查由确定性规则书（`agent-decision` 的 `rules/1`）承担，不是模型。它只拒绝一类
+  动作：命中了凭据路径（`id_rsa`、`id_ed25519`、`.aws/credentials`、`.netrc`、`.kube/config` 等）。
+  它不是语义审计——越界写入由 AppContainer 的 ACL 收束，提示注入的外传由 egress 配置收束，
+  规则书不假装判断这两件事；
+- 确认只发生一次，在开工前：`[completion]` 那条命令就是「什么算完成」的声明。跑过命令的任务
+  因此第一次可以判成 `verified_complete`，而不是永远的「已交付·未验证」。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\personal\setup.ps1 -Workspace G:\yaoyao-work -Mode autonomous
+```
+
+这个档位会同时打开沙箱的 `internet`（宽泛出站，见下）和 `web.request` 的站点允许源。
+全权之后，唯一挡在「模型读到网页上的指令 → 执行命令 → 把文件发出去」之间的就是这两条 egress
+配置，不是审查者：`[network] allow` 只列真正需要的源，不需要包管理器出站时把
+`AGENT_SANDBOX_NETWORK` 收回 `deny`。规则书不判断工作有没有解决问题，那是 `[completion]` 的事。
 
 ### 真实模型评测门
 

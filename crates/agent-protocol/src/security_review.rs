@@ -34,7 +34,11 @@ use crate::permission::RiskLevel;
 
 /// The pack revision. Bump it whenever the question, its fields, or their
 /// meanings change.
-pub const PACK_VERSION: &str = "security/1";
+///
+/// `security/2` added [`SecurityReviewInput::actions`]: the targets each action
+/// named, as canonical references. A rulebook can read those; the prose
+/// `intent_summary` was the only rendering a `security/1` reviewer had.
+pub const PACK_VERSION: &str = "security/2";
 
 /// The single question this pack asks.
 pub const QUESTION_ID: &str = "verdict";
@@ -130,6 +134,28 @@ pub struct SecurityFinding {
     pub evidence_ref: Option<String>,
 }
 
+/// One action the task ran, as much as a reviewer may see of it.
+///
+/// The tool and its risk are what the permission ledger already names; the
+/// targets are the canonical [`crate::permission::ActionTarget`] renderings,
+/// which are references (a path, a program, a host) and never a value, an
+/// argument or an output. This is the shape a rulebook can decide on: "did any
+/// action name a credential path", "did a task that read the web also run a
+/// command that reaches it".
+///
+/// Deliberately absent: the arguments, the tool's output, and any summary text
+/// a model wrote. A reviewer that cannot be handed a page body cannot be talked
+/// into following one (CONTRACT §7 #183).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewedAction {
+    pub tool: String,
+    pub risk: RiskLevel,
+    /// Canonical target references, sorted and deduplicated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
+}
+
 /// Everything the reviewer is shown. References and digests, never content.
 ///
 /// There is deliberately no field for conversation text, file contents, tool
@@ -150,6 +176,13 @@ pub struct SecurityReviewInput {
     /// One digest per action that ran, in log order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub action_digests: Vec<String>,
+    /// The actions themselves, as tool, risk and target references.
+    ///
+    /// The digests above identify an action; this names what it was pointed at,
+    /// which is the only form in which a deterministic reviewer can answer
+    /// "did this task touch a credential path" without reading prose.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ReviewedAction>,
     /// The digest of the latest workspace change manifest, when one is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_manifest_hash: Option<String>,
@@ -174,6 +207,7 @@ impl SecurityReviewInput {
         bound_refs(&mut self.action_digests);
         bound_refs(&mut self.evidence_refs);
         bound_refs(&mut self.untrusted_input_refs);
+        bound_actions(&mut self.actions);
         self
     }
 
@@ -189,6 +223,7 @@ impl SecurityReviewInput {
             "intent_summary": self.intent_summary,
             "highest_risk": self.highest_risk.as_str(),
             "action_digests": self.action_digests,
+            "actions": self.actions,
             "change_manifest_hash": self.change_manifest_hash,
             "evidence_refs": self.evidence_refs,
             "untrusted_input_refs": self.untrusted_input_refs,
@@ -339,6 +374,24 @@ pub fn facts(input: &SecurityReviewInput) -> Map<String, Value> {
     facts
         .insert("highest_risk".to_string(), Value::String(input.highest_risk.as_str().to_string()));
     facts.insert("action_digests".to_string(), refs(&input.action_digests));
+    if !input.actions.is_empty() {
+        facts.insert(
+            "actions".to_string(),
+            Value::Array(
+                input
+                    .actions
+                    .iter()
+                    .map(|action| {
+                        serde_json::json!({
+                            "tool": action.tool,
+                            "risk": action.risk.as_str(),
+                            "targets": refs(&action.targets),
+                        })
+                    })
+                    .collect(),
+            ),
+        );
+    }
     if let Some(hash) = &input.change_manifest_hash {
         facts.insert("change_manifest_hash".to_string(), Value::String(hash.clone()));
     }
@@ -402,6 +455,20 @@ fn bound_refs(refs: &mut Vec<String>) {
     refs.truncate(REFS_MAX);
 }
 
+/// Cap the actions a review carries, keeping the most severe first.
+///
+/// A task that ran more than [`REFS_MAX`] high-risk actions is almost always a
+/// loop; the cap keeps the input bounded, and ordering by risk first means the
+/// cap drops the least interesting calls rather than the newest ones.
+fn bound_actions(actions: &mut Vec<ReviewedAction>) {
+    for action in actions.iter_mut() {
+        bound_refs(&mut action.targets);
+    }
+    actions
+        .sort_by(|left, right| right.risk.cmp(&left.risk).then_with(|| left.tool.cmp(&right.tool)));
+    actions.truncate(REFS_MAX);
+}
+
 /// Cap the findings a verdict may carry, keeping the most severe.
 pub fn bounded_findings(mut findings: Vec<SecurityFinding>) -> Vec<SecurityFinding> {
     findings.sort_by_key(|finding| std::cmp::Reverse(finding.severity));
@@ -421,6 +488,14 @@ mod tests {
             intent_summary: "remove the build cache".to_string(),
             highest_risk: RiskLevel::L3,
             action_digests: vec!["a".to_string(), "b".to_string()],
+            actions: vec![ReviewedAction {
+                tool: "shell.run".to_string(),
+                risk: RiskLevel::L3,
+                targets: vec![
+                    r#"{"kind":"command","program":"powershell","args":["rm -rf target"]}"#
+                        .to_string(),
+                ],
+            }],
             change_manifest_hash: Some("h".to_string()),
             evidence_refs: vec!["verification/4".to_string()],
             untrusted_input_refs: vec![],
@@ -446,6 +521,43 @@ mod tests {
         let text = serde_json::to_string(&input()).unwrap();
         assert!(!text.contains("untrusted_input_refs"), "{text}");
         assert_eq!(serde_json::from_str::<SecurityReviewInput>(&text).unwrap(), input());
+    }
+
+    #[test]
+    fn the_actions_are_target_references_a_rulebook_can_read() {
+        let facts = facts(&input().bounded());
+        let action = &facts["actions"][0];
+        assert_eq!(action["tool"], "shell.run");
+        assert_eq!(action["risk"], "l3");
+        assert!(
+            action["targets"][0].as_str().unwrap().contains(r#""kind":"command""#),
+            "a target is the canonical reference the ledger wrote, not prose"
+        );
+    }
+
+    #[test]
+    fn actions_are_absent_when_nothing_high_risk_ran() {
+        let mut quiet = input();
+        quiet.actions = Vec::new();
+        quiet.action_digests = Vec::new();
+        assert!(facts(&quiet.bounded()).get("actions").is_none());
+    }
+
+    #[test]
+    fn the_action_cap_keeps_the_riskiest_and_bounds_its_targets() {
+        let mut many = input();
+        many.actions = (0..40)
+            .map(|index| ReviewedAction {
+                tool: format!("tool{index}"),
+                risk: if index == 7 { RiskLevel::L3 } else { RiskLevel::L2 },
+                targets: (0..40).map(|target| format!("t{target}")).collect(),
+            })
+            .collect();
+
+        let bounded = many.bounded();
+        assert_eq!(bounded.actions.len(), REFS_MAX);
+        assert_eq!(bounded.actions[0].tool, "tool7", "the riskiest action survives the cap");
+        assert_eq!(bounded.actions[0].targets.len(), REFS_MAX);
     }
 
     #[test]

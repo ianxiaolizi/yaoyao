@@ -42,9 +42,13 @@ pub struct DecisionStack {
     /// Who reviews the L2/L3 actions a task ran, before its answer may be
     /// delivered (B9).
     ///
-    /// `None` when no sidecar is configured, and then a high-risk task simply
-    /// cannot complete: the gate finds no review evidence and refuses, rather
-    /// than reading the absence as approval.
+    /// A sidecar reviewer when one is configured, and the deterministic
+    /// [`agent_decision::rule_reviewer::RuleSecurityReviewer`] otherwise. The
+    /// rulebook is not a fallback in the sense of a weaker substitute: it is a
+    /// reviewer that cannot be asked to follow anything, and a build with no
+    /// sidecar no longer records "nobody asked" and refuses every high-risk
+    /// completion. A high-risk task can now be cleared by rules that only ever
+    /// refuse the shapes they can prove.
     pub reviewer: Option<Arc<dyn SecurityReviewer>>,
 }
 
@@ -86,11 +90,16 @@ pub fn assemble(
     // gate then asks a person instead of assuming silence is consent.
     let classifier =
         agent_decision::permission_classifier::classifier_for(backends.first().cloned());
-    // The reviewer is built from the same backend by the same rule, and for a
-    // stronger version of the same reason: a classifier that cannot answer asks
-    // a person, while a reviewer that cannot answer blocks the delivery. Both
-    // need to know whether a judge exists at all (B9).
-    let reviewer = agent_decision::security_reviewer::reviewer_for(backends.first().cloned());
+    // The reviewer is built from the same backend list by the same rule, and for
+    // a stronger version of the same reason: a classifier that cannot answer asks
+    // a person, while a reviewer that cannot answer blocks the delivery. Unlike
+    // the classifier, a reviewer is never absent: with no sidecar the rulebook
+    // reviews, so a high-risk task can still be called complete (B9).
+    let reviewer: Option<Arc<dyn SecurityReviewer>> =
+        agent_decision::security_reviewer::reviewer_for(backends.first().cloned()).or_else(|| {
+            Some(Arc::new(agent_decision::rule_reviewer::RuleSecurityReviewer::new())
+                as Arc<dyn SecurityReviewer>)
+        });
     let (router, advisor) = agent_decision::shadow_for(router, backends);
     Ok(DecisionStack { router, advisor, adjudicator, classifier, reviewer })
 }
@@ -117,6 +126,40 @@ mod tests {
         // is that the call is total and needs no configuration — and that no
         // sidecar means no adjudicator rather than a broken one.
         assert!(stack.adjudicator.is_none());
+    }
+
+    /// The reviewer B9 depends on exists even when no sidecar does.
+    ///
+    /// Without this the completion gate had no one to ask, and a task that ran
+    /// a command — every real coding task — could never be called complete. The
+    /// rulebook answers from the input alone, so the property is testable here.
+    #[tokio::test]
+    async fn a_run_with_no_sidecar_still_has_an_independent_reviewer() {
+        use agent_protocol::evidence::EvidenceStatus;
+        use agent_protocol::permission::RiskLevel;
+        use agent_protocol::security_review::SecurityReviewInput;
+
+        let stack = assemble(one_route(), None).expect("no sidecar is no problem");
+        let reviewer = stack.reviewer.expect("a reviewer is never absent");
+        let report = reviewer
+            .review(SecurityReviewInput {
+                session_id: "s".to_string(),
+                task_id: "intent-1".to_string(),
+                task_revision: 1,
+                intent_summary: "run the tests".to_string(),
+                highest_risk: RiskLevel::L3,
+                action_digests: vec!["a".repeat(64)],
+                actions: Vec::new(),
+                change_manifest_hash: None,
+                evidence_refs: vec!["completion/2".to_string()],
+                untrusted_input_refs: Vec::new(),
+                policy_version: "v1".to_string(),
+            })
+            .await;
+
+        assert_eq!(report.evidence.target.as_deref(), Some("security_review/rules/1"));
+        assert_eq!(report.evidence.status, EvidenceStatus::Passed);
+        assert_eq!(report.evidence.verifier_model, None, "a rulebook names no model");
     }
 
     #[test]

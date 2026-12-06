@@ -75,7 +75,7 @@ workspace 现有 **25 个成员**（24 个 lib crate + `apps/agent` 一个 bin�
 | `agent-loop` | `DefaultAgentLoop`（model → tool → model → answer） |
 | `agent-projection` | 投影引擎 + SessionProjection + ModelContextProjection（纯 fold + checkpoint） |
 | `agent-context` | `ProjectionContextEngine`（唯一同时看见 projection 引擎与 loop 面向的端口 `agent-ports` 的 crate；运行期不依赖 `agent-loop`，那是 dev 依赖） |
-| `agent-decision` | TableModelRouter / RuleDecisionProvider / DecisionBroker / DeadlineAdvisor（shadow；只实现端口） |
+| `agent-decision` | TableModelRouter / RuleDecisionProvider / DecisionBroker / DeadlineAdvisor（shadow；只实现端口）；`RuleSecurityReviewer`（B9 的确定性审查者：无侧车时按固定规则回答，只拒绝命名了凭据路径的动作） |
 | `agent-decision-laya` | Laya 侧车决策适配器（仅 `model_route`，影子模式，失败降级到规则基线） |
 | `agent-store-jsonl` | `JsonlEventStore`（每 session 一个 `events.jsonl`） |
 | `agent-store-artifact` | `FsArtifactStore`（content-addressed blob） |

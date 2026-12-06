@@ -68,3 +68,32 @@ fn personal_profiles_resolve_with_narrow_defaults() {
         agent_protocol::permissions::PolicyDecision::Ask
     );
 }
+
+/// The profile that trades per-action approval for one statement of intent.
+///
+/// Nothing in it may answer `ask`: a profile whose whole point is "do not stop
+/// to ask" that still asked would be a run parked on a decision nobody is
+/// watching. The completion criterion is what replaces the approval — it is the
+/// check the run is judged by, and it must survive resolution.
+#[test]
+fn the_autonomous_profile_never_asks_and_names_its_own_criterion() {
+    let autonomous = resolved("autonomous");
+
+    assert!(
+        autonomous
+            .capability_set
+            .contains(&agent_protocol::permissions::Capability::new("process.spawn"))
+    );
+    for override_ in &autonomous.policy.overrides {
+        assert_ne!(
+            override_.decision,
+            agent_protocol::permissions::PolicyDecision::Ask,
+            "{} must not ask in the autonomous profile",
+            override_.capability.as_str()
+        );
+    }
+
+    let completion = autonomous.completion.expect("the profile states what done means");
+    assert_eq!(completion.kind, agent_protocol::profile::CompletionKind::Command);
+    assert_eq!(completion.command.as_deref(), Some("cargo test --workspace"));
+}

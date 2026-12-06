@@ -36,6 +36,7 @@ pub mod permission_classifier;
 pub mod replay;
 pub mod router;
 pub mod rule;
+pub mod rule_reviewer;
 pub mod security_reviewer;
 
 pub use assembly::shadow_for;

@@ -4,7 +4,7 @@ param(
     [switch]$SkipBuild,
     [string]$Workspace = 'G:\yaoyao-work',
     [string]$AgentExe = '',
-    [ValidateSet('safe', 'coding', 'coding-online', 'research')]
+    [ValidateSet('safe', 'coding', 'coding-online', 'research', 'autonomous')]
     [string]$Mode = 'coding'
 )
 
@@ -33,7 +33,7 @@ if (-not (Test-Path -LiteralPath $template -PathType Leaf)) {
 }
 
 $sandbox = if ($Mode -eq 'safe') { 'local' } else { 'app-container' }
-$network = if ($Mode -eq 'coding-online') { 'internet' } else { 'deny' }
+$network = if ($Mode -in @('coding-online', 'autonomous')) { 'internet' } else { 'deny' }
 $provider = if ($env:AGENT_MODEL_PROVIDER) { $env:AGENT_MODEL_PROVIDER.Trim() } else { 'echo' }
 if ($provider -eq 'openai') {
     foreach ($name in 'AGENT_MODEL_BASE_URL', 'AGENT_MODEL_NAME', 'AGENT_MODEL_API_KEY') {
