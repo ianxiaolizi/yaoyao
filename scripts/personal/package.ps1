@@ -27,7 +27,7 @@ function Invoke-Native([string]$File, [string[]]$Arguments) {
 
 function Show-Manifest {
     Write-Output 'package manifest:'
-    foreach ($name in 'agent.exe', '启动爻爻.cmd', 'config.example.toml', 'README.txt', 'web\dist') {
+    foreach ($name in 'agent.exe', '启动爻爻.cmd', 'config.example.toml', 'README.txt', 'backup.ps1', 'diagnose.ps1', 'web\dist') {
         Write-Output "  $name"
     }
     Write-Output "output=$out"
@@ -83,6 +83,11 @@ if (-not (Test-Path -LiteralPath $releaseExe -PathType Leaf)) { throw "package: 
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 Copy-Item -LiteralPath $releaseExe -Destination (Join-Path $out 'agent.exe') -Force
 Copy-Item -LiteralPath $config -Destination (Join-Path $out 'config.example.toml') -Force
+# The backup and diagnostic helpers ship beside agent.exe so a clean machine can
+# run them without a source tree; diagnose.ps1 prefers that local binary.
+foreach ($script in 'backup.ps1', 'diagnose.ps1') {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot $script) -Destination (Join-Path $out $script) -Force
+}
 
 $webOut = Join-Path $out 'web\dist'
 if (Test-Path -LiteralPath $webOut) {
@@ -103,30 +108,79 @@ $readmeLines = @(
     '爻爻 personal package',
     '====================',
     '',
+    'Contents',
+    '  agent.exe, 启动爻爻.cmd, web\dist',
+    '  config.example.toml   profile template; copy it, do not edit in place',
+    '  backup.ps1, diagnose.ps1',
+    '  README.txt',
+    '',
     'Requirements',
-    '- Windows 10/11',
-    '- An OpenAI-compatible model endpoint',
-    '- AppContainer setup for shell execution',
+    '  - Windows 10/11 (64-bit)',
+    '  - An OpenAI-compatible model endpoint',
+    '  - Administrator rights once, for the AppContainer setup',
     '',
-    'Set the model and personal configuration in the environment before launching:',
-    '  AGENT_MODEL_PROVIDER=openai',
-    '  AGENT_MODEL_BASE_URL=...',
-    '  AGENT_MODEL_NAME=...',
-    '  AGENT_MODEL_API_KEY=...',
-    '  AGENT_USER_CONFIG=%LOCALAPPDATA%\yaoyao-agent\personal-config.toml',
-    '  AGENT_PROFILE=coding',
-    '  AGENT_SANDBOX=app-container',
-    '  AGENT_SANDBOX_NETWORK=deny',
+    'Step 1. Choose a daily workspace',
+    '  Create a folder for the files the agent may touch, for example:',
+    '    mkdir "%USERPROFILE%\yaoyao-daily"',
+    '  Do not use this package folder as the workspace: the model can write there,',
+    '  and the package itself should stay unchanged.',
     '',
-    'On a new machine, open an elevated PowerShell in this folder and run:',
-    '  .\agent.exe sandbox setup',
+    'Step 2. Put the personal configuration outside the workspace',
+    '    mkdir "%LOCALAPPDATA%\yaoyao-agent"',
+    '    copy config.example.toml "%LOCALAPPDATA%\yaoyao-agent\personal-config.toml"',
     '',
-    'Then double-click 启动爻爻.cmd. The service binds only to 127.0.0.1 and opens a',
-    'one-time-token URL. config.example.toml is a copy of the personal profile template;',
-    'place it outside the model-writable workspace before use.',
+    'Step 3. Set the environment, then open a new window before use',
+    '    setx AGENT_WORKSPACE_DIR "%USERPROFILE%\yaoyao-daily"',
+    '    setx AGENT_USER_CONFIG "%LOCALAPPDATA%\yaoyao-agent\personal-config.toml"',
+    '    setx AGENT_PROFILE coding',
+    '    setx AGENT_SANDBOX app-container',
+    '    setx AGENT_SANDBOX_NETWORK deny',
+    '    setx AGENT_MODEL_PROVIDER openai',
+    '    setx AGENT_MODEL_BASE_URL <endpoint>',
+    '    setx AGENT_MODEL_NAME <model>',
+    '    setx AGENT_MODEL_API_KEY <key>',
+    '  setx writes user-level variables. Keep the key in the environment only: do',
+    '  not paste it into 启动爻爻.cmd, this README, or any file in the workspace.',
+    '  Leave AGENT_DATA_DIR unset so events and snapshots go to',
+    '  %LOCALAPPDATA%\yaoyao-agent\<workspace-hash>\.',
     '',
-    'No API key, event log, .agent-data directory, developer start.local.ps1, cargo, or',
-    'pnpm is included in this package.'
+    'Step 4. Prepare AppContainer once, in an elevated PowerShell in this folder',
+    '    .\agent.exe sandbox setup',
+    '    .\agent.exe sandbox status',
+    '  Expected: the setup is in place. shell.run then executes in the AppContainer',
+    '  with sandbox network deny; model requests are made by agent.exe itself.',
+    '',
+    'Step 5. Start the GUI',
+    '  Double-click 启动爻爻.cmd. It binds 127.0.0.1:7441 only and prints a one-time',
+    '  token URL; open it if the browser does not open by itself.',
+    '',
+    'Daily use',
+    '  - A pending approval survives closing the console: relaunch, open the same',
+    '    session, approve there.',
+    '  - 已交付 (delivered) is not 已验证 (verified). A task is verified only when a',
+    '    recorded check passes:',
+    '      agent.exe verify --session <id> -- <program> [args...]',
+    '    Sessions that ran shell.run stay unverified on this machine because an',
+    '    independent review backend is absent; that is the documented B9 boundary.',
+    '',
+    'Backup',
+    '    powershell -ExecutionPolicy Bypass -File .\backup.ps1',
+    '  Writes a zip with a per-file SHA-256 manifest under',
+    '  %LOCALAPPDATA%\yaoyao-agent\backups and leaves the source data in place.',
+    '',
+    'Diagnostics',
+    '    powershell -ExecutionPolicy Bypass -File .\diagnose.ps1',
+    '  Writes a zip under %LOCALAPPDATA%\yaoyao-agent\diagnostics with doctor.txt,',
+    '  metrics.txt, a redacted export of the latest session and manifest.json.',
+    '  Values of environment variables matching KEY/TOKEN/SECRET are replaced with',
+    '  [REDACTED] before zipping.',
+    '',
+    'Removal',
+    '  Delete this folder to remove the program. Data under',
+    '  %LOCALAPPDATA%\yaoyao-agent is not deleted; take a backup first.',
+    '',
+    'This package contains no API key, event log, .agent-data directory, developer',
+    'start.local.ps1, cargo or pnpm.'
 )
 [IO.File]::WriteAllText((Join-Path $out 'README.txt'), ($readmeLines -join "`r`n") + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
 

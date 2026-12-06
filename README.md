@@ -150,8 +150,12 @@ powershell -ExecutionPolicy Bypass -File scripts\personal\package.ps1
 ```
 
 输出在 `scripts\personal\dist\yaoyao-personal\`：`agent.exe`、`启动爻爻.cmd`、
-`config.example.toml`、`README.txt` 和仅供对照的 `web\dist`。包内没有 API key、
-事件日志、`.agent-data` 或开发机的 `start.local.ps1`。
+`config.example.toml`、`README.txt`、`backup.ps1`、`diagnose.ps1` 和仅供对照的
+`web\dist`。包内没有 API key、事件日志、`.agent-data` 或开发机的
+`start.local.ps1`。`README.txt` 给出干净机器上的完整步骤：独立工作区、
+`%LOCALAPPDATA%` 下的个人配置、环境变量、提权执行 `agent.exe sandbox setup`、
+启动、`agent verify`、重启后审批续跑、备份与诊断；`diagnose.ps1` 在包内使用
+同目录的 `agent.exe`，不需要源码仓。
 
 ### 备份与诊断
 

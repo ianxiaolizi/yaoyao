@@ -6,12 +6,23 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+# Two layouts are supported: the repository (scripts\personal, with the binary
+# under target\) and the portable package, where this script sits beside
+# agent.exe. Prefer the package when both could apply, so a copied package never
+# reaches back into a source tree that happens to be two levels up.
+$packageExe = Join-Path $PSScriptRoot 'agent.exe'
+if (Test-Path -LiteralPath $packageExe -PathType Leaf) {
+    $exe = $packageExe
+    $neutralWorkspace = $PSScriptRoot
+} else {
+    $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+    $exe = Join-Path $repo 'target\debug\agent.exe'
+    $neutralWorkspace = $repo
+}
 # The binary refuses a data directory inside the model-writable workspace. When
-# the caller has no workspace selected, use the repository as a neutral one so
-# the bundle does not depend on whatever directory the script was launched from.
-if (-not $env:AGENT_WORKSPACE_DIR) { $env:AGENT_WORKSPACE_DIR = $repo }
-$exe = Join-Path $repo 'target\debug\agent.exe'
+# the caller has no workspace selected, use a neutral one so the bundle does not
+# depend on whatever directory the script was launched from.
+if (-not $env:AGENT_WORKSPACE_DIR) { $env:AGENT_WORKSPACE_DIR = $neutralWorkspace }
 if (-not $DataDir) {
     $DataDir = if ($env:AGENT_DATA_DIR) { $env:AGENT_DATA_DIR } elseif ($env:LOCALAPPDATA) {
         Join-Path $env:LOCALAPPDATA 'yaoyao-agent'

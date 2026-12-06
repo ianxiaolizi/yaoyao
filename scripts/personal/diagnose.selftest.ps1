@@ -26,6 +26,19 @@ try {
     if (-not $resolvedActual -or -not [string]::Equals($resolvedActual, $expected, [StringComparison]::OrdinalIgnoreCase)) {
         throw "diagnose did not select the workspace data directory for agent commands: $text"
     }
+
+    # Portable layout: the script sits beside agent.exe and there is no source
+    # tree above it. The bundle must use that binary, not resolve ..\.. blindly.
+    $pkg = Join-Path $temp 'package'
+    New-Item -ItemType Directory -Force -Path $pkg | Out-Null
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'diagnose.ps1') -Destination $pkg -Force
+    Set-Content -LiteralPath (Join-Path $pkg 'agent.exe') -Value '' -Encoding UTF8
+    $pkgOut = & (Join-Path $pkg 'diagnose.ps1') -DataDir $temp -OutputRoot $output -DryRun 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "diagnose package dry-run failed: $($pkgOut -join "`n")" }
+    $expectedExe = [IO.Path]::GetFullPath((Join-Path $pkg 'agent.exe'))
+    if (($pkgOut -join "`n") -notmatch [regex]::Escape("exe=$expectedExe")) {
+        throw "diagnose did not use the binary beside the script: $($pkgOut -join "`n")"
+    }
     Write-Host 'PASS'
 }
 finally {
