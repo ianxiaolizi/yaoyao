@@ -73,6 +73,7 @@ pub async fn run_verify(
 fn render(recorded: &agent_kernel::verifier::RecordedCheck, spec: &CheckSpec) -> String {
     let evidence = &recorded.evidence;
     let digest = evidence.stdout_sha256.as_deref().map(short).unwrap_or_else(|| "none".to_string());
+    let stderr = evidence.stderr_sha256.as_deref().map(short).unwrap_or_else(|| "none".to_string());
     let mut lines = vec![
         format!("check:    {}", spec.command_line()),
         format!("status:   {}", recorded.status.as_str()),
@@ -80,7 +81,11 @@ fn render(recorded: &agent_kernel::verifier::RecordedCheck, spec: &CheckSpec) ->
             "exit:     {}",
             evidence.exit_code.map(|code| code.to_string()).unwrap_or_else(|| "none".to_string())
         ),
-        format!("stdout:   sha256 {digest}"),
+        // The log keeps digests, not output. Say "digest" and "not stored"
+        // rather than printing `stdout: sha256 …`, which reads like the output
+        // itself and led an operator to wonder where the text went.
+        format!("stdout:   digest {digest} (output is not stored)"),
+        format!("stderr:   digest {stderr} (output is not stored)"),
     ];
     if let Some(tests) = evidence.tests_passed {
         lines.push(format!("tests:    {tests} passed"));
@@ -183,6 +188,8 @@ mod tests {
         let CliOutput::Text(text) = &outcome.output else { panic!("text was asked for") };
         assert!(text.contains("status:   passed"), "{text}");
         assert!(text.contains("tests:    7 passed"), "{text}");
+        assert!(text.contains("stdout:   digest "), "the digest is labelled as a digest: {text}");
+        assert!(text.contains("output is not stored"), "{text}");
 
         let events = store.read_stream(&session, EventSeq::ZERO, usize::MAX).await.unwrap();
         assert_eq!(events.len(), 1);

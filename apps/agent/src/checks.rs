@@ -404,6 +404,45 @@ fn described_seq(seq: Option<EventSeq>) -> String {
     }
 }
 
+/// How the doctor describes `web.request`'s egress for the selected backend.
+///
+/// "The allowlist names a site" and "this run offers the tool" are two facts.
+/// AppContainer with `network = deny` advertises no `network.request`, so the
+/// gateway drops `web.request` even when `[network] allow` is populated. The
+/// doctor says which of the two is true instead of promising a tool the run
+/// will not offer.
+fn web_request_egress(mode: SandboxMode, network_allowed: bool, origins: &[String]) -> String {
+    let offered = match mode {
+        SandboxMode::ReadOnly => false,
+        SandboxMode::WorkspaceSandbox => network_allowed,
+        // The local backend runs commands as the user and has host network;
+        // `container` is not shipped in this build and is refused elsewhere.
+        SandboxMode::LocalProcess | SandboxMode::Container => true,
+    };
+    if !offered {
+        let why = match mode {
+            SandboxMode::ReadOnly => "execution backend is read-only".to_string(),
+            SandboxMode::WorkspaceSandbox => {
+                "app-container network is deny; set AGENT_SANDBOX_NETWORK=internet".to_string()
+            }
+            _ => "execution backend does not advertise network.request".to_string(),
+        };
+        return if origins.is_empty() {
+            format!("web.request is not offered in this run ({why})")
+        } else {
+            format!(
+                "web.request is not offered in this run ({why}); configured allowlist: {}",
+                origins.join(", ")
+            )
+        };
+    }
+    if origins.is_empty() {
+        "web.request reaches no site (no [network] allow)".to_string()
+    } else {
+        format!("web.request may reach {}", origins.join(", "))
+    }
+}
+
 /// A doctor check that reports whether the configuration resolves.
 pub struct ProfileHealthCheck {
     workspace_root: String,
@@ -435,10 +474,27 @@ impl DoctorCheck for ProfileHealthCheck {
                 match agent_tools_web::NetworkAllowlist::from_origins(&resolved.network_allow) {
                     Ok(allowlist) => {
                         let origins = allowlist.origins();
-                        let egress = if origins.is_empty() {
-                            "web.request reaches no site (no [network] allow)".to_string()
-                        } else {
-                            format!("web.request may reach {}", origins.join(", "))
+                        // The allowlist is what the tool *may* reach, not proof
+                        // that the tool is on this run's surface: an AppContainer
+                        // with `network = deny` drops `network.request` from the
+                        // advertised set, and the gateway then removes
+                        // `web.request`. Saying "may reach" there is the exact
+                        // confusion V4's T05 hit; report what the selected
+                        // backend will actually advertise.
+                        let egress = match (
+                            sandbox::from_environment(),
+                            sandbox::network_from_environment(),
+                        ) {
+                            (Ok(mode), Ok(network)) => web_request_egress(mode, network, &origins),
+                            _ => format!(
+                                "web.request availability is unknown: the execution backend or \
+                                 network policy is invalid (see execution_sandbox); {}",
+                                if origins.is_empty() {
+                                    "no [network] allow configured".to_string()
+                                } else {
+                                    format!("configured allowlist: {}", origins.join(", "))
+                                }
+                            ),
                         };
                         // The same intersection the assembly performs, so this
                         // line cannot promise a name the gateway would refuse
@@ -613,5 +669,52 @@ impl DoctorCheck for ExecutionSandboxCheck {
             Err(error) => (HealthStatus::Failed, error.to_string()),
         };
         vec![DiagnosticMessage { check_id: self.id(), status, message }]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn origins() -> Vec<String> {
+        vec!["https://example.com".to_string()]
+    }
+
+    #[test]
+    fn a_read_only_run_does_not_promise_web_request() {
+        let line = web_request_egress(SandboxMode::ReadOnly, true, &origins());
+        assert!(line.contains("web.request is not offered"), "{line}");
+        assert!(line.contains("read-only"), "{line}");
+        assert!(!line.contains("may reach"), "{line}");
+    }
+
+    #[test]
+    fn app_container_deny_says_the_tool_is_not_offered_and_how_to_open_it() {
+        let line = web_request_egress(SandboxMode::WorkspaceSandbox, false, &origins());
+        assert!(line.contains("web.request is not offered"), "{line}");
+        assert!(line.contains("AGENT_SANDBOX_NETWORK=internet"), "{line}");
+        assert!(line.contains("configured allowlist: https://example.com"), "{line}");
+        assert!(!line.contains("may reach"), "{line}");
+    }
+
+    #[test]
+    fn app_container_with_internet_reports_the_allowlist() {
+        let line = web_request_egress(SandboxMode::WorkspaceSandbox, true, &origins());
+        assert!(line.contains("web.request may reach https://example.com"), "{line}");
+    }
+
+    #[test]
+    fn local_reports_the_allowlist_and_an_empty_one_reaches_nothing() {
+        let line = web_request_egress(SandboxMode::LocalProcess, false, &origins());
+        assert!(line.contains("web.request may reach https://example.com"), "{line}");
+        let empty = web_request_egress(SandboxMode::LocalProcess, false, &[]);
+        assert!(empty.contains("reaches no site"), "{empty}");
+    }
+
+    #[test]
+    fn a_denied_app_container_without_an_allowlist_still_says_not_offered() {
+        let line = web_request_egress(SandboxMode::WorkspaceSandbox, false, &[]);
+        assert!(line.contains("web.request is not offered"), "{line}");
+        assert!(!line.contains("reaches no site"), "{line}");
     }
 }

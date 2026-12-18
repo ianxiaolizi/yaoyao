@@ -28,7 +28,10 @@ pub enum GuardError {
     Address { host: String, address: IpAddr },
     #[error("'{host}' does not resolve: {reason}")]
     Unresolved { host: String, reason: String },
-    #[error("'{0}' is not in the configured network allowlist")]
+    #[error(
+        "'{0}' is not in the configured network allowlist; add this origin to [network] allow \
+         (a redirect target is checked as its own origin)"
+    )]
     NotAllowed(String),
 }
 

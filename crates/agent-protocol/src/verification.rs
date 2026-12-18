@@ -170,6 +170,25 @@ pub struct CheckJudgement {
     pub reason: String,
 }
 
+/// Why an unexpected exit status is not the expected one.
+///
+/// A negative Windows status is not a program's own verdict: it is usually
+/// `STATUS_*` from the loader or the confinement layer, meaning the check never
+/// started. Saying only "exited -196608" leaves the operator guessing; name the
+/// likely cause and the one thing they can change. The check runs inside the
+/// selected execution backend, not on the host.
+fn exit_mismatch_reason(code: i32, expected: i32) -> String {
+    if code < 0 {
+        format!(
+            "the check exited {code}, not {expected}; a negative Windows status usually means \
+             the program could not start inside the execution sandbox — put the check script \
+             in the workspace and confirm the interpreter and paths it needs are granted"
+        )
+    } else {
+        format!("the check exited {code}, not {expected}")
+    }
+}
+
 impl CheckRun {
     /// The shape of a check that never started.
     ///
@@ -243,7 +262,7 @@ impl CheckRun {
             }
             return CheckJudgement {
                 status: EvidenceStatus::Failed,
-                reason: format!("the check exited {code}, not {}", expect.exit_code),
+                reason: exit_mismatch_reason(code, expect.exit_code),
             };
         }
         if let Some(needle) = &expect.stdout_contains {
@@ -327,6 +346,21 @@ mod tests {
             run.judge(&Expectation { exit_code: 1, ..Expectation::default() }).status,
             EvidenceStatus::Passed
         );
+    }
+
+    #[test]
+    fn a_negative_windows_status_says_the_check_could_not_start() {
+        let mut run = run();
+        run.exit_code = Some(-196608);
+        let verdict = run.judge(&Expectation::default());
+        assert_eq!(verdict.status, EvidenceStatus::Failed);
+        assert!(verdict.reason.contains("exited -196608"), "{}", verdict.reason);
+        assert!(
+            verdict.reason.contains("could not start inside the execution sandbox"),
+            "the reason names the sandbox and the next step: {}",
+            verdict.reason
+        );
+        assert!(verdict.reason.contains("workspace"), "{}", verdict.reason);
     }
 
     #[test]

@@ -475,6 +475,50 @@ fn doctor_reports_high_risk_requires_app_container() {
     );
 }
 
+/// The doctor refuses to promise a `web.request` the selected backend would
+/// remove from the surface.
+///
+/// V4's T05 read `web.request may reach ...` under `app-container` + `deny`,
+/// started a run, and found no `web.request` at all: the AppContainer with
+/// network denied advertises no `network.request`, and the gateway drops the
+/// tool. The allowlist was real, but the promise was not. The doctor now
+/// reports the offer and the allowlist separately: `local` can offer the tool;
+/// `read-only` cannot.
+#[test]
+fn doctor_reports_whether_web_request_is_actually_offered() {
+    let (data, workspace, home) = dirs_with_config();
+    let path = write_config(&home, "user.toml", "[network]\nallow = [\"https://example.com\"]\n");
+
+    let local = ran_with(
+        data.path(),
+        workspace.path(),
+        &[(ENV_USER_CONFIG, path.as_str()), ("AGENT_SANDBOX", "local")],
+        &["doctor"],
+    );
+    assert_eq!(local.code, Some(0), "{} {}", local.out, local.err);
+    assert!(local.out.contains("web.request may reach https://example.com"), "{}", local.out);
+
+    let read_only = ran_with(
+        data.path(),
+        workspace.path(),
+        &[(ENV_USER_CONFIG, path.as_str()), ("AGENT_SANDBOX", "read-only")],
+        &["doctor"],
+    );
+    assert_eq!(read_only.code, Some(0), "{} {}", read_only.out, read_only.err);
+    assert!(read_only.out.contains("web.request is not offered"), "{}", read_only.out);
+    assert!(read_only.out.contains("read-only"), "{}", read_only.out);
+    assert!(
+        read_only.out.contains("configured allowlist: https://example.com"),
+        "the allowlist is still reported, just not as an offer: {}",
+        read_only.out
+    );
+    assert!(
+        !read_only.out.contains("web.request may reach"),
+        "the doctor must not promise a tool the backend removes: {}",
+        read_only.out
+    );
+}
+
 /// `sandbox` is how the one-time machine setup is run and checked. The command
 /// reports either "ready" or "not set up", and never a third thing that reads
 /// like success.

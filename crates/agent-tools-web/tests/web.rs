@@ -312,6 +312,11 @@ async fn a_redirect_outside_the_allowlist_is_refused() {
         panic!("a refused hop is the call's answer: {error}");
     };
     assert!(message.contains("not in the configured network allowlist"), "{message}");
+    assert!(
+        message.contains("redirect target is checked as its own origin"),
+        "the refusal says why a redirect target is separate: {message}"
+    );
+    assert!(message.contains("[network] allow"), "and where the operator adds it: {message}");
 }
 
 #[tokio::test]
