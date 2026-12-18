@@ -14,13 +14,13 @@ powershell -ExecutionPolicy Bypass -File scripts\test.ps1
 
 普通 `cargo test --workspace` 在这台机器上会假失败，原因是环境而不是代码：仓库根带 Low 完整性标签，构建出的测试二进制继承 Low，而 CLI 集成测试要把 `NUL` 作为子进程 stdin 打开。`scripts\test.ps1` 在 `--no-run` 之后把 `target\debug` 下的二进制提到 Medium integrity，并把 `TEMP/TMP` 指到 `%TEMP%\yaoyao-test-tmp`；`scripts\preflight.ps1` 在跑门前报告 TEMP / NUL / 完整性 / 工具链四项事实。该修复本身由 `crates/agent-testkit/tests/environment_gate.rs` 把守。
 
-**CI 跑的是同一脚本**（`.github/workflows/ci.yml`，push / PR 到 `main`，可 `workflow_dispatch` 手动重跑）：`check` job 分步跑 fmt、clippy，Test 步调 `scripts/test.ps1 -SkipFormat -SkipClippy`。另外两个 job：`coverage`（`scripts/coverage.ps1`，阈值在 `scripts/coverage-baseline.json`；设 `AGENT_APPCONTAINER_TEST=1` 时合并 AppContainer 真跑测量，否则本机会低于阈值）与 `perf-smoke`（release 跑性能示例的正确性哨兵，不与单机基线比对）。CI 的 Rust 版本钉在 workspace 的 `rust-version`（`1.99.0`）。
+**CI 跑的是同一脚本**（`.github/workflows/ci.yml`，push / PR 到 `main`，可 `workflow_dispatch` 手动重跑）：`check` job 分步跑 fmt、clippy，Test 步调 `scripts/test.ps1 -SkipFormat -SkipClippy`；另有 `web`（typecheck、构建并检查 `web/dist` 不漂移）、`gui-smoke`（headless Edge 驱动真实页面）、`coverage`（`scripts/coverage.ps1`，阈值在 `scripts/coverage-baseline.json`；设 `AGENT_APPCONTAINER_TEST=1` 时合并 AppContainer 真跑测量，否则本机会低于阈值）与 `perf-smoke`（release 跑性能示例的正确性哨兵，不与单机基线比对）。CI 的 Rust 版本钉在 workspace 的 `rust-version`（`1.99.0`）。
 
-**当前基线（2026-11-02，B10 收口）：2367 passed / 0 failed / 17 ignored，123 个 test result 行**（本机以三条等价命令跑出：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -j 1 -- -D warnings`、`cargo test --workspace`；auto 模式拒绝 `-ExecutionPolicy Bypass`，`scripts\test.ps1` 未运行。两条路数的忽略数不保证相等——上一次脚本跑是 15、本次裸跑是 17，差额含一个需要公网的真站点读用例——比对数字时以同一种跑法为准）；新增用例应让 passed 变大，failed 保持 0。覆盖率门槛读的是行覆盖率（`cargo llvm-cov report` 的 TOTAL 行第 9 列，与 `coverage-baseline.json` 的 `measured.lines` 同一列）。
+**当前基线（2026-12-18，`72e91d4`）：2502 passed / 0 failed / 19 ignored，127 个 test result 行**（`scripts\test.ps1` 完整门，热缓存约 181 s；`fmt`、`clippy -D warnings` 干净）。2026-11-27 的 V0 基线（`2e0fca7`）为 2492/0/19；新增用例应让 passed 变大，failed 保持 0。比对数字时以同一种跑法为准；测试增减与当前 HEAD 见工作区证据。覆盖率门槛读的是行覆盖率（`cargo llvm-cov report` 的 TOTAL 行第 9 列，与 `coverage-baseline.json` 的 `measured.lines` 同一列）。
 
 ## 1. Rust 工程规则（硬）
 
-- **每个成员的每个 crate root 顶部 `#![deny(unsafe_code)]`**（lib 是 `lib.rs`、bin 是 `main.rs`；一个包同时有两种 target 时两个都要；放在模块 `//!` 文档之下）。22 个成员的 23 个 crate root 全部已声明，由 `crates/agent-testkit/tests/crate_lint_boundaries.rs` 把守。
+- **每个成员的每个 crate root 顶部 `#![deny(unsafe_code)]`**（lib 是 `lib.rs`、bin 是 `main.rs`；一个包同时有两种 target 时两个都要；放在模块 `//!` 文档之下）。25 个成员的 27 个 crate root 全部已声明（26 个 `deny` + 1 个白名单 `allow`），由 `crates/agent-testkit/tests/crate_lint_boundaries.rs` 把守。
   - **唯一例外是 `crates/agent-sandbox-win`**（`#![allow(unsafe_code)]`）：Windows AppContainer/ACL 没有纯 Rust 路径。它只依赖 `agent-ports`，每处 `unsafe` 带 `// SAFETY:`，crate 内 `#![deny(unsafe_op_in_unsafe_fn)]` + `#![deny(clippy::undocumented_unsafe_blocks)]`。闸门的白名单**精确到一个名字**，并有「例外只能有一个」的守卫；加第二个例外必须同时改 `CONTRACT.md` §7 #38。裁决理由见 §7 #38。
 - **运行路径禁 `unwrap` / `expect`**：kernel / store / policy / approval / resume / plugin 等可被外部输入触达的路径。**锁中毒必须返回 `Err`，不得 panic**。测试与 `#[cfg(test)]` 里随便用。
 - **错误类型按 crate 定义**（`thiserror`），**不用 `anyhow` 穿过公共协议边界**。

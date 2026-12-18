@@ -117,8 +117,10 @@ cargo run -p agent -- --profile coding ask "hello"
 `deny`。需要让命令访问包管理器时，显式设置
 `AGENT_SANDBOX_NETWORK=internet`；这是 AppContainer 的宽泛出站能力，不是站点白名单。
 `coding-online` 另外允许只读的 `web.request`，其可访问源仍由用户配置的
-`[network] allow` 限定；它不会被解释成命令的 origin allowlist。不需要联网时继续用
-`coding` + `deny`。
+`[network] allow` 限定；它不会被解释成命令的 origin allowlist。`web.request` 只在执行
+后端实际提供 `network.request` 时进入工具面：AppContainer 下还需要把
+`AGENT_SANDBOX_NETWORK` 设为 `internet`（`setup.ps1 -Mode coding-online` 会这样写），
+只选 profile 而网络仍为 `deny` 时工具面不会提供它。不需要联网时继续用 `coding` + `deny`。
 
 ### 全权档位（`autonomous`）
 
@@ -128,12 +130,14 @@ cargo run -p agent -- --profile coding ask "hello"
 
 - `AGENT_SANDBOX=app-container` 仍然必需——`local` 对这种风险直接拒绝执行，不会以你的身份跑；
 - 工作区边界仍拒绝越界写入；
-- B9 的独立审查由确定性规则书（`agent-decision` 的 `rules/1`）承担，不是模型。它只拒绝一类
-  动作：命中了凭据路径（`id_rsa`、`id_ed25519`、`.aws/credentials`、`.netrc`、`.kube/config` 等）。
-  它不是语义审计——越界写入由 AppContainer 的 ACL 收束，提示注入的外传由 egress 配置收束，
-  规则书不假装判断这两件事；
-- 确认只发生一次，在开工前：`[completion]` 那条命令就是「什么算完成」的声明。跑过命令的任务
-  因此第一次可以判成 `verified_complete`，而不是永远的「已交付·未验证」。
+- 未配置侧车时，B9 的独立审查由确定性规则书（`agent-decision` 的 `rules/1`）承担，不是
+  模型。它只拒绝一类动作：命中了凭据路径（`id_rsa`、`id_ed25519`、`.aws/credentials`、
+  `.netrc`、`.kube/config` 等）。它不是语义审计——越界写入由 AppContainer 的 ACL 收束，
+  提示注入的外传由 egress 配置收束，规则书不假装判断这两件事；
+- 确认只发生一次，在开工前：`[completion]` 那条命令就是「什么算完成」的声明。跑过命令的
+  任务在检查通过且规则书放行时可以判成 `verified_complete`，而不是永远的
+  「已交付·未验证」；没有 `[completion]` 的 `coding` 档仍需 operator 用 `agent verify`
+  记录检查。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\personal\setup.ps1 -Workspace G:\yaoyao-work -Mode autonomous
@@ -143,6 +147,9 @@ powershell -ExecutionPolicy Bypass -File scripts\personal\setup.ps1 -Workspace G
 全权之后，唯一挡在「模型读到网页上的指令 → 执行命令 → 把文件发出去」之间的就是这两条 egress
 配置，不是审查者：`[network] allow` 只列真正需要的源，不需要包管理器出站时把
 `AGENT_SANDBOX_NETWORK` 收回 `deny`。规则书不判断工作有没有解决问题，那是 `[completion]` 的事。
+默认 `[completion]` 是 `cargo test --workspace`；AppContainer 内要读取工具链与
+`%USERPROFILE%\.cargo`，需先用 `agent sandbox setup --readonly` 授权，否则检查以启动失败
+结束（如实记为失败，不会算通过）。
 
 ### 真实模型评测门
 
@@ -208,8 +215,9 @@ cargo run -p agent -- web
   工具调用、审批与回答；右侧是这一轮的推理链和真实用量。
 - 页面通过 SSE 接收 **durable item**（按 id upsert）与 **live 文本**（只是预览）；
   刷新后从日志整块重建，不依赖前端缓存。
-- 写操作只有起轮、回答审批、插话、中断。它们和 CLI 走同一套命令：
-  `agent-web` 只负责 HTTP，装配在 `apps/agent` 的 `WebBackend` 里。
+- 写操作只有起轮、回答审批、过期续跑、分叉、切模型、插话、中断、归档/删除会话与
+  创建/取消定时。它们和 CLI 走同一套命令：`agent-web` 只负责 HTTP，装配在 `apps/agent`
+  的 `WebBackend` 里。
 - 审批会用红色标出；允许一次 / 本回合 / 本会话 / 拒绝之后，被挂起的回合通过
   `Resume` 继续。审批卡有 24h TTL 倒计时；过期后出现「继续这一轮」，由
   `POST /resume` 让内核把过期记为「没有派发」并续跑。刷新页面不会丢状态。
@@ -255,36 +263,28 @@ node scripts/gui/smoke.mjs
 ## 个人模式验收边界
 
 - 个人模式仅支持 Windows 10/11，面向一台受信任机器上的一个本地用户。
-- `coding` / `coding-online` 的 `shell.run` 必须运行在 `app-container`；`local` 永不执行
-  高风险命令，也不会被当作 AppContainer 失败后的回退。
+- `coding` / `coding-online` / `autonomous` 的 `shell.run` 必须运行在 `app-container`；
+  `local` 永不执行高风险命令，也不会被当作 AppContainer 失败后的回退。
 - `internet` 是显式、宽泛的 AppContainer `internetClient` opt-in，默认 `deny`；它不是站点
   allowlist。
-- `coding-online` 把只读 `web.request` 与宽泛 `internetClient` 分开描述；前者仍受用户配置的
-  站点 allowlist 约束，后者不受站点列表约束。
+- `coding-online` 与 `autonomous` 的只读 `web.request` 受用户配置的站点 allowlist 约束；
+  宽泛的 `internetClient` 不受站点列表约束。`coding-online` 要调用 `web.request` 时同样需要
+  `AGENT_SANDBOX_NETWORK=internet`，`setup.ps1` 会按档位写入。
 - 真实 OpenAI-compatible 端点的 3 次 `kernel_eval` 必须产生并保存报告，且全部任务通过，
-  才可称为 personal build ready。2026-11-10 的 3 次全量报告为 36/36 通过，报告在
-  `%LOCALAPPDATA%\yaoyao-agent\eval\`；2026-11-12 的真机验收通过了「审批挂起 → 重启 →
-  续跑且不重复派发」与「检查失败 → 修复 → 复跑通过」两条流程（证据在项目工作区
-  `03_EVIDENCE/2026-11-12_个人模式验收/`）。便携包已于 2026-11-12 重建并通过 `--help`
-  冒烟；`setup.ps1` 已做目录级模拟，备份/诊断已复跑且未检出 key；GUI 审批卡已截图
-  确认，GUI 起轮首单已走通，物理新机器仍未验证。
+  才可称为 personal build ready。最近一次报告、干净机器安装与连续真实使用证据在项目
+  工作区；在这些验收完成前，不标记 `personal V1 ready`。
 - 公网监听、账号、租户、配额、计费和多租户隔离不在个人模式范围内。
 
 ## 验证状态
 
-以下是 2026-11-10 本次更新后的验证边界；此前记录保留，CI 会按自己的 job 重新运行对应检查。
+2026-12-18 在 `main` / `72e91d4` 上重跑了本机离线门与 5 个 personal 自测：
+`scripts\test.ps1` 通过（fmt、clippy、全量测试 **2502 passed / 0 failed / 19 ignored**），
+自测 **5/5 PASS**。原始日志与基线报告在项目工作区
+`03_EVIDENCE/2026-12-18_整理与基线复验/`。
 
-| 验证 | 状态 | 说明 |
-|---|---|---|
-| Rust 离线门（fmt / clippy / workspace tests） | 已跑 | `powershell -ExecutionPolicy Bypass -File scripts\test.ps1` |
-| TTY 下 stdin 与工具子进程审批回归 | 已跑 | `agent-tools-fs` stdin 测试与 `security_regression` 审批回归 |
-| 真实 OpenAI-compatible endpoint | 已跑，通过 | 2026-11-10 3 次全量 `kernel_eval` 为 36/36；报告在 `%LOCALAPPDATA%\yaoyao-agent\eval\` |
-| AppContainer live | 已跑 | `scripts\sandbox-live.ps1 -DebugBuild -Jobs 1`：受限进程、stdin/stdout、内核拒绝、文件/Git 与 headless Edge 渲染通过 |
-| 真实公网 `web.request` | 已跑，通过 | `agent-tools-web` live 测试 1 passed；CLI `coding-online` 读取 `https://example.com/` 返回 HTTP 200 |
-| 第三方 MCP | 已跑 | `mcp_third_party` 使用 npm 与真实 stdio server |
-| GUI smoke / perf | 已跑 | GUI smoke 174 PASS / 0 FAIL；AppContainer 能力清单与性能门通过 |
-| GUI 审批卡目视 | 已跑 | 2026-11-12 headless Edge 截图：四个决定、TTL、`app-container` / `deepseek-flash`，0 页面错误 |
-| GUI 起轮首单 | 已跑 | 2026-11-12 headless Edge：新任务 → `shell.run` 审批卡 → 页面点「允许一次」→ 续跑并交付；状态为「已交付·未验证」（`coding` 档无 `[completion]` 判据） |
+这一轮没有重跑 GUI smoke、真实模型端点评测、便携包冒烟和 AppContainer live；这些检查
+此前的记录绑定更早的提交，不能直接代表当前 HEAD。当前收口计划与逐项证据以项目工作区
+的 `00_INDEX.md` 为准。
 
 ## 安全边界
 

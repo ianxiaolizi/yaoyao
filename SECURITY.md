@@ -42,7 +42,9 @@ https://github.com/ianxiaolizi/yaoyao/security/advisories/new
 ## Personal mode boundary
 
 Personal mode is Windows-only and assumes one trusted local user on one trusted machine.
-`coding` requires AppContainer for shell execution; `local` is not a fallback. The
-`internet` network mode is broad `internetClient` egress and must remain opt-in. The
-loopback Web GUI, one-time bearer token, approval ledger, backup and diagnostics are
-personal-use controls, not a multi-tenant security boundary.
+`coding` / `coding-online` / `autonomous` require AppContainer for shell execution;
+`local` is not a fallback. The `internet` network mode is broad `internetClient` egress
+and must remain opt-in. `autonomous` removes approval cards, not the sandbox, workspace
+boundary or egress configuration. The loopback Web GUI, one-time bearer token, approval
+ledger, backup and diagnostics are personal-use controls, not a multi-tenant security
+boundary.

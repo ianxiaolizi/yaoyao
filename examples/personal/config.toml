@@ -64,8 +64,9 @@ workspace_write = false
 #     process at this risk rather than running it as your user;
 #   * the workspace boundary still refuses writes outside the root;
 #   * the security review runs as a rulebook (agent-decision's `rules/1`), not
-#     a model: it refuses a task that named a credential path, or that ran a
-#     URL-carrying command after reading untrusted text.
+#     a model: it refuses a task that named a credential path. It does not
+#     judge outbound traffic after a web read; that is bounded by the egress
+#     configuration (`[network] allow` and `AGENT_SANDBOX_NETWORK`).
 #
 # The confirmation this profile asks for happens once, before the run: the
 # `[completion]` command below is the statement of what "done" means. Replace it

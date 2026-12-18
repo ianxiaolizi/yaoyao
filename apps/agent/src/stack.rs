@@ -1403,9 +1403,10 @@ pub async fn assemble_over(
     if let Some(adjudicator) = adjudicator {
         scheduler = scheduler.with_intent_adjudicator(adjudicator);
     }
-    // The independent reviewer, when this build has one. No sidecar means no
-    // reviewer, and a high-risk task then has no evidence to complete on rather
-    // than a silence read as a pass (B9, CONTRACT §7 #183).
+    // The independent reviewer supplied by assembly: a sidecar when configured,
+    // the deterministic rulebook (`rules/1`) when there is none. A caller that
+    // supplies no reviewer leaves a high-risk task with no evidence to complete
+    // on rather than a silence read as a pass (B9, CONTRACT §7 #183/#202).
     if let Some(reviewer) = reviewer {
         scheduler = scheduler.with_security_reviewer(reviewer);
     }

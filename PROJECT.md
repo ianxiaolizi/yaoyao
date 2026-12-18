@@ -19,7 +19,9 @@
 
 ## 当前方向
 
-当前阶段打磨 **Agent 内核本身**：让它在真实任务中发现问题、根据证据调整，并知道何时停手、如何退出，而不是继续增加工具数量。
+当前阶段先收口 **个人 V1**：把可重复安装、可验证完成与连续真实使用走完，再继续打磨
+**Agent 内核本身**——让它在真实任务中发现问题、根据证据调整，并知道何时停手、如何退出，
+而不是继续增加工具数量。
 
 方向原则：
 
@@ -29,9 +31,9 @@
 - **能力尽量沉淀到内核**：重复出现的判断应逐步变成可验证的确定性过程；模型负责理解和处理前沿问题。
 - **个人优先**：先在一个有明确裁判的领域做深，再扩展到更广的个人任务。
 
-个人模式的发布边界是 Windows-only、单受信任用户、本地回环 GUI。`coding` 的 shell 必须在
-AppContainer 中运行；`internet` 是宽泛且显式 opt-in 的 `internetClient`，不是 origin
-allowlist。真实模型 `kernel_eval` 至少 3 次且全部通过前，不得标记 personal build ready。
+个人模式的发布边界是 Windows-only、单受信任用户、本地回环 GUI。`coding` /
+`coding-online` / `autonomous` 的 shell 必须在 AppContainer 中运行；`internet` 是宽泛且
+显式 opt-in 的 `internetClient`，不是 origin allowlist。真实模型 `kernel_eval` 至少 3 次且全部通过前，不得标记 personal build ready。
 公开多租户、账号、计费、配额与远程沙箱不在范围内。
 
 个人构建的评测门是真实 OpenAI-compatible 端点上的 `kernel_eval`：至少重复 3 次并保存报告。
@@ -62,7 +64,7 @@ protocol → 尽量零依赖    ports → protocol    kernel → ports/protocol/
 2. **`loop`（与 `kernel`）不依赖 `projection`**——loop 只认 `agent-ports` 的 `ContextEngine` 端口，实现由 apps 层注入。否则投影引擎会反转依赖方向。
 3. **依赖方向由测试把守**，不靠自觉：`crates/agent-testkit/tests/architecture_boundaries.rs` 用集合相等双向钉住**两张**矩阵——运行期 `[dependencies]` 与测试期 `[dev-dependencies]`。清单用 `toml` **解析**而不是逐行扫，所以点表写法、重命名与不含斜杠的成员都看得见；另有一条守卫要求每个 `agent-*` 依赖必须是 workspace 内的 `path`。
 
-workspace 现有 **25 个成员**（24 个 lib crate + `apps/agent` 一个 bin）。测试期允许跨层（适配器要对着真调用方测，而不是对着它的假替身），但每一处都必须在矩阵里注明理由，不得悄悄发生。
+workspace 现有 **25 个成员**（24 个 lib crate + `apps/agent` 包；后者同时提供 lib 与 bin）。测试期允许跨层（适配器要对着真调用方测，而不是对着它的假替身），但每一处都必须在矩阵里注明理由，不得悄悄发生。
 
 ## crate 地图
 
@@ -88,8 +90,9 @@ workspace 现有 **25 个成员**（24 个 lib crate + `apps/agent` 一个 bin�
 | `agent-sandbox-win` | Windows AppContainer 执行后端：profile/SID、ACL 授予、`STARTUPINFOEX` + Job Object 启动；唯一允许 `unsafe` 的 crate（`CONTRACT.md` §7 #38） |
 | `agent-model-openai` | OpenAI 兼容适配器（SSE 流式 + ContentBlock 规范化） |
 | `agent-index-sqlite` | `SqliteMemoryIndex`（可丢弃的 SQLite 读模型：从日志重建、FTS5 trigram 短语检索 + 短查询子串回退、按相关度排序；版本不符拒绝，只由 `reindex` 重建）+ `memory.search` 工具（装配时绑定当前 session，能力 `memory.read`） |
+| `agent-memory-sqlite` | `SqliteMemoryStore`（`<data_dir>/memory.db` 是长期记忆的唯一事实源；版本不符拒绝并提示 `memory export` 手工迁移）+ 模型可见的 `memory.recall` / `memory.remember` / `memory.forget` 工具（`[memory] enabled` 默认关，写走 `memory.write` 能力） |
 | `agent-testkit` | FakeEventStore / FakeModel·Tool·Gateway / FakeSecret / FakeDoctorCheck + 架构守卫 |
-| `agent-cli` | CLI 命令 runner：`doctor` `run\|ask` `resume` `fork` `steer` `interrupt` `export` `why` `status` `approve` `deny` `tool` `plugin enable\|disable` `schedule at\|list\|cancel` `tick` `serve` `web` `memory search\|reindex` `context inspect` `artifact get` `metrics [--out]` |
+| `agent-cli` | CLI 命令 runner：`doctor` `run\|ask` `resume` `fork` `steer` `interrupt` `export` `why` `status` `verify` `approve` `deny` `tool` `plugin list\|enable\|disable` `session new\|list\|archive\|unarchive\|delete` `schedule at\|list\|cancel` `tick` `serve` `subagent serve` `web` `memory search\|reindex\|remember\|list\|forget\|export` `context inspect` `metrics [--out]` `artifact get` `rollback` `sandbox setup\|status` |
 | `agent-web` | 本地回环 HTTP 入口：内嵌 GUI、一次性令牌、会话/transcript/thinking/why/diff/context/plan/subagent/schedule 读模型、SSE（历史重放 + 实时预览）、导出与 artifact、起轮/审批/过期续跑/分叉/插话/中断；写操作经 `Backend` 缝交给 `apps/agent` 的 `WebBackend`，再由它调用同一套 `agent-cli` 具名命令，不复制内核装配 |
 | `apps/agent` | 唯一具体组装入口（二进制）；`instructions` 模块把工作区根部的 `AGENTS.md` + 内置前言组成每次运行的系统指令 |
 
@@ -155,11 +158,11 @@ powershell -ExecutionPolicy Bypass -File scripts\test.ps1   # fmt + clippy + 全
 
 每次运行开始前，爻爻会读 **workspace root 下的 `AGENTS.md`**（只看根部这一份，不读嵌套文件，也不读 `CLAUDE.md`），与内置前言一起作为本次运行的系统指令。上限 64 KiB；不可读、超限、非 UTF-8 或解析到工作区外，本次运行**不会开始**（退 `2`，inbox 项保持待办）。指令按运行快照记进 `run/started`，所以「模型被告知了什么」与日志是同一条事实；没有这份文件是合法状态，运行照常。
 
-`AGENT_WORKSPACE_DIR` 是 workspace root，**相对路径一律相对它解析，与 cwd 无关**（`ResourceGuard` 与工具层同一基准）。配置里写下的路径也按这条规则：MCP server 与 subagent provider 的 `cwd` 同样相对 workspace root 解析、同样受边界约束，**落在工作区外的不启动该插件/后端**（会在 stderr 记一条 note 并跳过，不会让整次 run 失败）——不写 `cwd` 则维持原样，子进程继承进程的 cwd。`AGENT_DATA_DIR` 放事件日志与 artifact，**按同一条规则解析**：相对值相对 workspace root，绝对值原样，未设（或设成空串）则用 workspace 里的 `.agent-data`。注意这意味着「只设了 `AGENT_WORKSPACE_DIR`」时数据落在 workspace 内，而不是 cwd 下的 `./.agent-data`——旧目录不会被搬移或删除。
+`AGENT_WORKSPACE_DIR` 是 workspace root，**相对路径一律相对它解析，与 cwd 无关**（`ResourceGuard` 与工具层同一基准）。配置里写下的路径也按这条规则：MCP server 与 subagent provider 的 `cwd` 同样相对 workspace root 解析、同样受边界约束，**落在工作区外的不启动该插件/后端**（会在 stderr 记一条 note 并跳过，不会让整次 run 失败）——不写 `cwd` 则维持原样，子进程继承进程的 cwd。`AGENT_DATA_DIR` 放事件日志、artifact 与快照：未设（或空串）时落在平台用户状态根下的 `yaoyao-agent/<workspace-hash>`，与 cwd 无关；显式值必须是**工作区外的绝对路径**，相对路径或落在工作区内都会拒绝启动（退 `2`）。旧 `.agent-data` 不会自动迁移或删除（`CONTRACT.md` §7 #185）。
 
 `AGENT_SANDBOX` 选择执行后端：`read-only`（只读文件 + 记忆检索，拒绝写与命令）、`local`（默认；命令在宿主机上跑，文件与命令 cwd 受 workspace 边界约束）、`app-container`（Windows AppContainer；工作区外写入由内核拒绝）、`docker`（当前 build 尚无后端）。
 
-`app-container` 需要先以管理员权限运行 `sandbox setup`。它的授权、网络策略、启动和保活细节由 `CONTRACT.md` §7 约束；选中但环境未准备好时退 `2`，不会悄悄回落到 `local`。`AGENT_SANDBOX_NETWORK=allow|deny` 控制沙箱网络，默认 `deny`。它只对能收回网络的后端生效：`local` 以你的用户身份起命令，网络就是你的网络，`deny` 在那里没有作用（装配时打一行提示，能力层也如实告诉模型「不被该后端限制」）。
+`app-container` 需要先以管理员权限运行 `sandbox setup`。它的授权、网络策略、启动和保活细节由 `CONTRACT.md` §7 约束；选中但环境未准备好时退 `2`，不会悄悄回落到 `local`。`AGENT_SANDBOX_NETWORK=internet|deny` 控制沙箱网络，默认 `deny`；`internet` 只在 `app-container` 下有效，是宽泛的 `internetClient`，不是站点 allowlist；旧拼写 `allow` 以明确错误拒绝（`CONTRACT.md` §7 #179/#200）。它只对能收回网络的后端生效：`local` 以你的用户身份起命令，网络就是你的网络，`deny` 在那里没有作用（装配时打一行提示，能力层也如实告诉模型「不被该后端限制」）。
 
 模型档位写在 profile 的 `[model]` 里：`main` 是本次运行的模型，`fast` / `thinking` 留给摘要与审查；`--model` 只覆盖 `main`，不会动另两档。今天**只有上下文压缩**按 `summarize` 真的走到 `fast`，`review` 还没有生产者，所以配了 `thinking` 也只会被记录、不会被用到。档位只换模型名，不换 provider——一个进程仍然只说一种 provider kind。没配任何档位时行为与以前完全一致，`profile/resolved` 也不多一个字段（`CONTRACT.md` §7 #118）。配了 `fast` 时，摘要请求用那个模型自己的数字：窗口与补全上限按它声明的派生，推理深度只从它声明过的档位里挑；摘要候选装不下时按整组取最旧的那段，一段都装不下才回落到 `main`；只有 cap、没有完整摘要预算的旧快照同样强制回落到 `main`。显式 reasoning effort 若 fast 模型未声明会在装配期拒绝启动（`CONTRACT.md` §7 #157）。
 
@@ -200,7 +203,9 @@ cargo run -p agent -- artifact get <hash>       # UTF-8 文本直接打到 stdou
 
 # 工作区与数据目录（PowerShell）
 $env:AGENT_WORKSPACE_DIR = 'C:\path\to\workspace'
-$env:AGENT_DATA_DIR = Join-Path $env:AGENT_WORKSPACE_DIR 'data'
+# 默认不设 AGENT_DATA_DIR：状态落在 %LOCALAPPDATA%\yaoyao-agent\<workspace-hash>。
+# 如需显式指定，必须是工作区外的绝对路径：
+# $env:AGENT_DATA_DIR = Join-Path $env:LOCALAPPDATA 'yaoyao-agent\my-workspace'
 
 # 联网的适配器测试（默认 #[ignore]，需显式打开）
 cargo test -p agent-model-openai --test live_endpoint -- --ignored --nocapture

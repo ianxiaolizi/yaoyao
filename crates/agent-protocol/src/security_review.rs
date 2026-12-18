@@ -139,9 +139,11 @@ pub struct SecurityFinding {
 /// The tool and its risk are what the permission ledger already names; the
 /// targets are the canonical [`crate::permission::ActionTarget`] renderings,
 /// which are references (a path, a program, a host) and never a value, an
-/// argument or an output. This is the shape a rulebook can decide on: "did any
-/// action name a credential path", "did a task that read the web also run a
-/// command that reaches it".
+/// argument or an output. This is the shape a rulebook can decide on. The
+/// shipped rulebook (`rules/1`) uses it for one question — "did any action name
+/// a credential path"; the same references would also support a later rule
+/// about a task that read the web and then ran a network command, which the
+/// shipped rules deliberately do not attempt (CONTRACT §7 #202).
 ///
 /// Deliberately absent: the arguments, the tool's output, and any summary text
 /// a model wrote. A reviewer that cannot be handed a page body cannot be talked

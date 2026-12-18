@@ -25,6 +25,9 @@ Thumbs.db
 
 # Agent process state (plans, specs, SDD progress)
 /.superpowers/
+/.codex-tmp/
+# Stage plans belong in the project workspace, not this repository
+/docs/superpowers/
 
 # Local runtime state written by `agent` (event logs, artifacts, smoke runs)
 /.agent-data/
