@@ -85,6 +85,7 @@ fn sandbox_setup(args: &Args) {
             "created": report.created,
             "nul_device": report.nul_granted,
             "read_execute": report.granted,
+            "traversed": report.traversed,
         })) {
             Ok(text) => println!("{text}"),
             Err(e) => fail(args, &e.to_string()),
@@ -100,6 +101,9 @@ fn sandbox_setup(args: &Args) {
     );
     for path in &report.granted {
         println!("granted read+execute: {path}");
+    }
+    for path in &report.traversed {
+        println!("granted traverse-only: {path}");
     }
 }
 

@@ -40,6 +40,8 @@ pub struct SetupReport {
     pub nul_granted: bool,
     /// The directories that were granted read-and-execute, as spelled.
     pub granted: Vec<String>,
+    /// Machine-wide ancestors granted traverse-only for workspaces below them.
+    pub traversed: Vec<String>,
 }
 
 /// What the machine currently offers the backend.

@@ -155,25 +155,51 @@ impl AppContainerLauncher {
             .clone()
     }
 
-    /// Let the container traverse the directories above its workspace.
+    /// Let the container traverse every directory above its workspace.
     ///
     /// The workspace grant covers the tree itself, but Windows still resolves
     /// every component of an absolute path. Without traverse on the ancestors,
     /// PowerShell cannot adopt the inherited working directory and falls back
-    /// to `C:\`; relative paths then point outside the workspace. These ACEs
-    /// are non-inheriting and do not grant listing or reading, so the tree's
-    /// actual boundary is unchanged.
+    /// to `C:\`; relative paths then point outside the workspace. On a clean
+    /// machine V3 reproduced `Set-Location ... Access is denied` for a
+    /// workspace under `C:\Users\admin`: the old code granted only the direct
+    /// parent, while `C:\Users` itself had no AppContainer traverse entry.
+    ///
+    /// Every ancestor that is not one of the machine-wide roots is granted
+    /// here; the machine-wide roots (`C:\Users`, `C:\ProgramData`) are granted
+    /// by the elevated `sandbox setup` because a normal process cannot rewrite
+    /// their DACLs. Volume roots need no entry. All grants are non-inheriting
+    /// traverse+read-attributes only: they let the path be resolved, not the
+    /// directory be listed or its files read. The tree boundary is unchanged.
     fn grant_workspace_ancestors(&self) -> Result<(), String> {
         let Some(parent) = self.workspace_root.parent() else {
             return Ok(());
         };
-        // The workspace's direct parent is the first directory Windows must
-        // traverse after the drive/share root. System-managed ancestors above it
-        // already grant ordinary users pass-through rights; editing them would
-        // widen the blast radius and is prohibitively slow on some hosts.
+        let system = system_traverse_roots();
+        let mut ancestors: Vec<&std::path::Path> =
+            self.workspace_root.ancestors().skip(1).collect();
+        // The direct parent must be granted even if it is a drive root; the
+        // roots are skipped only for the non-root components. Granting the
+        // parent on a root workspace is harmless and keeps the rule simple.
         if parent.parent().is_some() {
-            acl::grant_traverse(parent, self.sid.as_ptr())
-                .map_err(|error| format!("workspace ancestor {}: {error}", parent.display()))?;
+            ancestors.retain(|ancestor| {
+                // Volume roots are traversable without an ACE and must never be
+                // rewritten from a normal process; the setup-owned machine-wide
+                // directories are skipped here for the same reason.
+                ancestor.parent().is_some()
+                    && !system.iter().any(|root| same_path(ancestor, root.as_path()))
+            });
+        } else {
+            ancestors.clear();
+        }
+        for ancestor in ancestors {
+            acl::grant_traverse(ancestor, self.sid.as_ptr()).map_err(|error| {
+                format!(
+                    "workspace ancestor {}: {error}; run `agent sandbox setup` again from an \
+                     elevated prompt so the machine-wide traversal grants are in place",
+                    ancestor.display()
+                )
+            })?;
         }
         Ok(())
     }
@@ -252,6 +278,37 @@ impl ProcessLauncher for AppContainerLauncher {
     }
 }
 
+/// The machine-wide directories a user workspace may sit below.
+///
+/// `sandbox setup` runs elevated and grants traverse on these; the per-spawn
+/// path only grants the directories below them. Drive roots need no entry:
+/// Windows lets an AppContainer traverse a volume root, and a workspace at
+/// `D:\work` worked without one. They are deliberately not rewritten here —
+/// setting a DACL on a volume root was observed to stall setup for minutes.
+fn system_traverse_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(drive) = std::env::var_os("SystemDrive") {
+        let root = PathBuf::from(format!("{}\\", drive.to_string_lossy().trim_end_matches('\\')));
+        for name in ["Users", "ProgramData"] {
+            let path = root.join(name);
+            if path.is_dir() {
+                roots.push(path);
+            }
+        }
+    }
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+/// Compare two Windows paths for the ancestor filter.
+fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let normal = |path: &std::path::Path| {
+        path.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
+    };
+    normal(a) == normal(b)
+}
+
 /// One-time, elevated setup: create the profile, grant the null device, and
 /// make the toolchain directories readable to the package SID.
 ///
@@ -302,12 +359,26 @@ pub fn setup(profile: &str, readonly: &[PathBuf]) -> Result<SetupReport, SetupEr
         granted.push(path.display().to_string());
     }
 
+    // A workspace under C:\Users\admin cannot be entered by PowerShell with
+    // only the direct parent's traverse entry: C:\Users itself has no
+    // AppContainer ACE on a clean Windows install, and V3 reproduced an
+    // "Access is denied" at Set-Location there. The per-spawn path grants the
+    // user-writable ancestors; these machine-wide ones need this elevated run.
+    let mut traversed = Vec::new();
+    for path in system_traverse_roots() {
+        acl::grant_traverse(&path, sid.as_ptr()).map_err(|error| {
+            SetupError::new(format!("the traversal grant on {} failed: {error}", path.display()))
+        })?;
+        traversed.push(path.display().to_string());
+    }
+
     Ok(SetupReport {
         profile: profile.to_string(),
         sid: sid_string,
         created,
         nul_granted: true,
         granted,
+        traversed,
     })
 }
 
