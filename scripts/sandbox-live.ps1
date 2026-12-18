@@ -63,9 +63,9 @@ Push-Location $root
 try {
     Write-Host "sandbox live: $profileName profile (cargo jobs: $Jobs)"
 
-    # `sandbox status` exits non-zero when the null-device grant is missing, and
-    # prints what to run. Its exit code is the precondition this script shares
-    # with the tests.
+    # `sandbox status` exits non-zero when a setup grant is missing (the
+    # null-device grant or a machine-wide traverse-only grant), and prints what
+    # to run. Its exit code is the precondition this script shares with the tests.
     #
     # `Continue` around the native calls: PowerShell 5.1 turns a native
     # program's stderr into an error record, and under `Stop` that would end

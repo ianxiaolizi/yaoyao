@@ -51,7 +51,7 @@ pub(crate) fn usage_text() -> String {
          artifact get <ref> [--out] Fetch a stored blob (locator or hash). Text to stdout otherwise\n  \
          rollback <snapshot_id>     Restore the workspace to a recovery point; --session names\n                              the log the rollback is recorded in\n  \
          sandbox setup              Create the AppContainer profile and its grants (elevated)\n  \
-         sandbox status             Report whether the AppContainer setup is in place\n  \
+         sandbox status             Report whether the AppContainer setup is ready (null device + traverse)\n  \
          doctor                     Run health checks\n\n\
          Options:\n  \
          --session <id>             Act on this session (default: {DEFAULT_SESSION})\n  \

@@ -140,7 +140,7 @@ try {
 if ($doctorCode -ne 0) {
     $doctorText = $doctorOutput -join "`n"
     $appContainerNotReady = $sandbox -eq 'app-container' -and
-        $doctorText -match 'setup is not in place|null-device grant is missing'
+        $doctorText -match 'setup is not in place|null-device grant is missing|traverse-only grant is missing'
     if ($appContainerNotReady) {
         Stop-Setup "setup: AppContainer is not ready. In an elevated PowerShell run:`n  `"$exe`" sandbox setup`nor install the boot task:`n  powershell -ExecutionPolicy Bypass -File `"$repo\scripts\sandbox-boot-task.ps1`" -Install" 2
     }

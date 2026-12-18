@@ -619,43 +619,7 @@ impl DoctorCheck for ExecutionSandboxCheck {
                 // It creates no profile and spawns nothing, so running the
                 // doctor cannot change the machine it is examining.
                 match agent_sandbox_win::status(agent_sandbox_win::PROFILE_NAME) {
-                    Ok(status) if status.nul_granted => (
-                        HealthStatus::Passed,
-                        format!(
-                            "mode=app-container; commands run in an AppContainer package \
-                             (profile={} sid={}) with a kill-on-close job object and an \
-                             allowlisted environment; reads and writes outside the granted \
-                             roots are refused by the kernel (files Windows itself opens to \
-                             every AppContainer, some system files, remain readable); \
-                             high-risk workspace actions (l2 and above) are admitted on this \
-                             backend and refused on `local` (CONTRACT §7 #179); \
-                             network={network}; shell={} ({}); \
-                             the file tools answer from a helper process inside the container; \
-                             not isolated: container commands can write anywhere they were \
-                             granted; limits: \
-                             shell_timeout_ms={SHELL_TIMEOUT_MS} git_timeout_ms={GIT_TIMEOUT_MS} \
-                             output_cap_bytes={MAX_OUTPUT_BYTES} file_cap_bytes={MAX_FILE_BYTES}",
-                            status.profile,
-                            status.sid,
-                            app_container_shell(),
-                            if app_container_shell_supports_and_and() {
-                                "supports && and ||"
-                            } else {
-                                "PowerShell 5.1: no && or ||"
-                            },
-                        ),
-                    ),
-                    Ok(status) => (
-                        HealthStatus::Failed,
-                        format!(
-                            "mode=app-container; profile={} sid={} but its setup is not in \
-                             place: the null-device grant is missing. Windows resets that \
-                             device's security descriptor at every boot, so a machine set up \
-                             before needs `agent sandbox setup` run again from an elevated \
-                             prompt, then the doctor again",
-                            status.profile, status.sid
-                        ),
-                    ),
+                    Ok(status) => app_container_status(&status, network),
                     Err(error) => (HealthStatus::Failed, format!("mode=app-container; {error}")),
                 }
             }
@@ -670,6 +634,73 @@ impl DoctorCheck for ExecutionSandboxCheck {
         };
         vec![DiagnosticMessage { check_id: self.id(), status, message }]
     }
+}
+
+/// The doctor's `execution_sandbox` verdict for an AppContainer status probe.
+///
+/// Split from the environment read so a test can drive the three outcomes —
+/// null-device grant missing, machine-wide traverse missing, and ready —
+/// without a machine that actually has a missing setup artifact.
+fn app_container_status(
+    status: &agent_sandbox_win::Status,
+    network: &str,
+) -> (HealthStatus, String) {
+    if !status.nul_granted {
+        return (
+            HealthStatus::Failed,
+            format!(
+                "mode=app-container; profile={} sid={} but its setup is not in \
+                 place: the null-device grant is missing. Windows resets that \
+                 device's security descriptor at every boot, so a machine set up \
+                 before needs `agent sandbox setup` run again from an elevated \
+                 prompt, then the doctor again",
+                status.profile, status.sid
+            ),
+        );
+    }
+    if !status.is_ready() {
+        let missing = status.missing_traverse();
+        return (
+            HealthStatus::Failed,
+            format!(
+                "mode=app-container; profile={} sid={} nul_device=granted but the \
+                 AppContainer setup is not in place: the traverse-only grant is \
+                 missing for {}. A workspace below C:\\Users or C:\\ProgramData \
+                 cannot start a shell there (Set-Location: Access is denied, exit \
+                 70). Run `agent sandbox setup` from an elevated prompt and check \
+                 that it prints `granted traverse-only: <path>` for each directory",
+                status.profile,
+                status.sid,
+                missing.join(", ")
+            ),
+        );
+    }
+    (
+        HealthStatus::Passed,
+        format!(
+            "mode=app-container; commands run in an AppContainer package \
+             (profile={} sid={}) with a kill-on-close job object and an \
+             allowlisted environment; reads and writes outside the granted \
+             roots are refused by the kernel (files Windows itself opens to \
+             every AppContainer, some system files, remain readable); \
+             high-risk workspace actions (l2 and above) are admitted on this \
+             backend and refused on `local` (CONTRACT §7 #179); \
+             network={network}; traverse=ready; shell={} ({}); \
+             the file tools answer from a helper process inside the container; \
+             not isolated: container commands can write anywhere they were \
+             granted; limits: \
+             shell_timeout_ms={SHELL_TIMEOUT_MS} git_timeout_ms={GIT_TIMEOUT_MS} \
+             output_cap_bytes={MAX_OUTPUT_BYTES} file_cap_bytes={MAX_FILE_BYTES}",
+            status.profile,
+            status.sid,
+            app_container_shell(),
+            if app_container_shell_supports_and_and() {
+                "supports && and ||"
+            } else {
+                "PowerShell 5.1: no && or ||"
+            },
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -716,5 +747,44 @@ mod tests {
         let line = web_request_egress(SandboxMode::WorkspaceSandbox, false, &[]);
         assert!(line.contains("web.request is not offered"), "{line}");
         assert!(!line.contains("reaches no site"), "{line}");
+    }
+
+    fn sandbox_status(nul_granted: bool, traverse: &[(&str, bool)]) -> agent_sandbox_win::Status {
+        agent_sandbox_win::Status {
+            profile: "test".to_string(),
+            sid: "S-1-15-2-test".to_string(),
+            nul_granted,
+            traverse: traverse
+                .iter()
+                .map(|(path, granted)| agent_sandbox_win::TraverseGrant {
+                    path: (*path).to_string(),
+                    granted: *granted,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn the_doctor_fails_when_a_traverse_grant_is_missing() {
+        let status = sandbox_status(true, &[(r"C:\Users", false), (r"C:\ProgramData", true)]);
+        let (health, message) = app_container_status(&status, "deny");
+        assert_eq!(health, HealthStatus::Failed);
+        assert!(message.contains("traverse-only grant is missing"), "{message}");
+        assert!(message.contains(r"C:\Users"), "{message}");
+        assert!(message.contains("agent sandbox setup"), "{message}");
+        assert!(!message.contains("traverse=ready"), "{message}");
+    }
+
+    #[test]
+    fn the_doctor_passes_only_when_null_device_and_traverse_are_present() {
+        let ready = sandbox_status(true, &[(r"C:\Users", true), (r"C:\ProgramData", true)]);
+        let (health, message) = app_container_status(&ready, "deny");
+        assert_eq!(health, HealthStatus::Passed);
+        assert!(message.contains("traverse=ready"), "{message}");
+
+        let no_nul = sandbox_status(false, &[(r"C:\Users", true)]);
+        let (health, message) = app_container_status(&no_nul, "deny");
+        assert_eq!(health, HealthStatus::Failed);
+        assert!(message.contains("null-device grant is missing"), "{message}");
     }
 }

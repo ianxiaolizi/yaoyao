@@ -271,6 +271,10 @@ export function turnStatus(item: { ending?: string; stop_reason?: string } | und
  * `answered` is not completion; only `verified_complete` may say so. When the
  * status endpoint has not answered yet, the page keeps the weaker turn wording
  * rather than inventing a verdict.
+ *
+ * `verified_complete` only says the recorded acceptance check passed for the
+ * current work. It does not prove every requested step was performed; when the
+ * procedure itself matters, the recorded check has to test it.
  */
 export function sessionStatusLabel(status: SessionStatus | null): { label: string; className: string } {
   if (!status) return { label: '已回答', className: 'done' };

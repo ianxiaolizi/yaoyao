@@ -151,6 +151,15 @@ powershell -ExecutionPolicy Bypass -File scripts\personal\setup.ps1 -Workspace G
 `%USERPROFILE%\.cargo`，需先用 `agent sandbox setup --readonly` 授权，否则检查以启动失败
 结束（如实记为失败，不会算通过）。
 
+### 「已验证完成」的含义
+
+`verified_complete`（界面「已验证完成」）只断言：运行已经结束，并且一条记录在案、覆盖
+当前文件版本的验收检查通过了（含 shell 的任务还要求规则书放行）。它不是对任务执行过程的
+审计：operator 用 `agent verify` 事后检查了一个**比任务要求更弱**的现场判据时，状态同样
+会变成已验证完成，哪怕模型没有走完你要求的步骤。流程本身若是验收要求（例如「改完必须用
+shell 再跑一次」），就让记录在案的检查覆盖该流程，或在验收清单里单独判定；**不要把
+「已验证完成」当作「任务要求的每一步都已执行」的证明**。
+
 ### 真实模型评测门
 
 在个人配置和真实模型环境变量就绪后运行：
@@ -186,7 +195,9 @@ powershell -ExecutionPolicy Bypass -File scripts\personal\package.ps1
 `start.local.ps1`。`README.txt` 给出干净机器上的完整步骤：独立工作区、
 `%LOCALAPPDATA%` 下的个人配置、环境变量、提权执行 `agent.exe sandbox setup`、
 启动、`agent verify`、重启后审批续跑、备份与诊断；`diagnose.ps1` 在包内使用
-同目录的 `agent.exe`，不需要源码仓。
+同目录的 `agent.exe`，不需要源码仓。`agent.exe sandbox status` 的就绪判据是
+`nul_device=granted` 加上每个机器级目录的 `traverse-only: <path> granted`；
+缺任何一项都退出 2，doctor 的 `execution_sandbox` 也 Failed 并点名缺的路径。
 
 ### 备份与诊断
 

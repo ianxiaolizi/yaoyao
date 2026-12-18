@@ -1088,6 +1088,16 @@ export function mount(root: HTMLElement, store: Store, actions: Actions): void {
         : current
           ? `<span class="pill ${sessionStatus ? sessionLabel.className : status.className}"><i></i>${sessionStatus ? sessionLabel.label : status.label}</span>`
           : '';
+    // The pill names the recorded check, not a certificate of every step the
+    // user asked for. The tooltip keeps that scope visible where the label is
+    // read as "all done".
+    statusPill.title =
+      !state.running &&
+      !state.waiting &&
+      !pending &&
+      sessionStatus?.completion_status === 'verified_complete'
+        ? '已验证完成：记录的验收检查对当前工作通过；不代表任务要求的每一步都已执行。'
+        : '';
 
     // A run in flight has no verdict yet: the axes say "unverified" merely
     // because nothing has been checked, so the note waits for the terminal event.

@@ -108,7 +108,8 @@ fn sandbox_setup(args: &Args) {
 }
 
 /// `sandbox status`: says whether the machine is ready, and is not ready when it
-/// is not.
+/// is not. Readiness needs both the null-device grant and the machine-wide
+/// traversal grants the elevated setup installs; either one missing is exit 2.
 fn sandbox_status(args: &Args) {
     let status = agent_sandbox_win::status(agent_sandbox_win::PROFILE_NAME)
         .unwrap_or_else(|e| fail(args, &e.to_string()));
@@ -117,6 +118,14 @@ fn sandbox_status(args: &Args) {
             "profile": status.profile,
             "sid": status.sid,
             "nul_device": status.nul_granted,
+            "traverse": status
+                .traverse
+                .iter()
+                .map(|grant| serde_json::json!({
+                    "path": grant.path,
+                    "granted": grant.granted,
+                }))
+                .collect::<Vec<_>>(),
         })) {
             Ok(text) => println!("{text}"),
             Err(e) => fail(args, &e.to_string()),
@@ -128,6 +137,13 @@ fn sandbox_status(args: &Args) {
             status.sid,
             if status.nul_granted { "granted" } else { "missing" }
         );
+        for grant in &status.traverse {
+            println!(
+                "traverse-only: {} {}",
+                grant.path,
+                if grant.granted { "granted" } else { "missing" }
+            );
+        }
     }
     if !status.nul_granted {
         eprintln!(
@@ -135,6 +151,17 @@ fn sandbox_status(args: &Args) {
              Windows resets that device's security descriptor at every boot, so the grant \
              must be re-applied after a reboot: run `agent sandbox setup` from an elevated \
              prompt"
+        );
+        std::process::exit(EXIT_DID_NOT_RUN);
+    }
+    if !status.is_ready() {
+        let missing = status.missing_traverse();
+        eprintln!(
+            "the AppContainer setup is not in place: the traverse-only grant is missing for {}. \
+             Workspaces under those directories cannot start in the AppContainer until an \
+             elevated `agent sandbox setup` installs it; that command prints \
+             `granted traverse-only: <path>` for each directory it granted.",
+            missing.join(", ")
         );
         std::process::exit(EXIT_DID_NOT_RUN);
     }

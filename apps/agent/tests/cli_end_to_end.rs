@@ -536,12 +536,49 @@ fn the_sandbox_command_reports_setup_and_refuses_nonsense() {
 
     let status = ran(data.path(), workspace.path(), &["sandbox", "status"]);
     assert!(status.out.contains("profile="), "{}", status.out);
+    assert!(
+        status.out.contains("traverse-only:"),
+        "the status reports the machine-wide traversal grants: {}",
+        status.out
+    );
     // `0` is a set-up machine and `2` is one where setup has not run; the
     // command's job is to tell them apart, not to make both look fine.
     assert!(matches!(status.code, Some(0) | Some(2)), "{:?} {}", status.code, status.err);
     if status.code == Some(2) {
         assert!(status.err.contains("sandbox setup"), "{}", status.err);
     }
+
+    let json = ran(data.path(), workspace.path(), &["sandbox", "status", "--json"]);
+    assert!(json.out.contains("\"traverse\""), "{}", json.out);
+}
+
+/// A present null-device grant alone is not readiness: the machine-wide
+/// traversal grants the elevated setup installs are reported per path, and a
+/// missing one makes the status exit `2` with the fix in the message.
+#[test]
+fn sandbox_status_reports_missing_machine_wide_traverse_grants() {
+    let (data, workspace) = dirs();
+    // A throwaway "drive" with the two machine-wide ancestors keeps this off the
+    // real machine's ACLs: fresh directories cannot carry the test profile's ACE.
+    let drive = TempDir::new().unwrap();
+    std::fs::create_dir(drive.path().join("Users")).unwrap();
+    std::fs::create_dir(drive.path().join("ProgramData")).unwrap();
+    let system_drive = drive.path().display().to_string();
+
+    let status = ran_with(
+        data.path(),
+        workspace.path(),
+        &[("SystemDrive", &system_drive)],
+        &["sandbox", "status"],
+    );
+    assert_eq!(status.code, Some(2), "{} {}", status.out, status.err);
+    assert!(
+        status.out.contains("traverse-only:") && status.out.contains("missing"),
+        "the missing machine-wide ancestors are named in the status: {}",
+        status.out
+    );
+    assert!(status.err.contains("traverse-only grant is missing"), "{}", status.err);
+    assert!(status.err.contains("agent sandbox setup"), "{}", status.err);
 }
 
 /// One complete turn, so a doctor run has a session to judge.

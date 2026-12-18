@@ -29,6 +29,7 @@ use agent_protocol::events::{EventType, StoredEvent};
 use agent_protocol::ids::{EventSeq, IntentId, SchemaVersion, SessionId, TurnId};
 use agent_protocol::permissions::{ApprovalScope, ArtifactRef};
 use agent_protocol::redactor::Redactor;
+use agent_protocol::status::CompletionStatus;
 use agent_protocol::tool::ToolStatus;
 use agent_protocol::workspace_snapshot::RollbackReport;
 use chrono::{DateTime, Utc};
@@ -810,6 +811,15 @@ pub async fn run_status(
             "completion: {}",
             report.completion_status.map(|status| status.as_str()).unwrap_or("-")
         ));
+        if report.completion_status == Some(CompletionStatus::VerifiedComplete) {
+            // The badges name the recorded check, not a certificate that every
+            // step the request asked for was carried out (CONTRACT §7 #166).
+            lines.push(
+                "note:      verified_complete means the recorded check passed for the current \
+                 work, not that every requested step was performed"
+                    .to_string(),
+            );
+        }
         if let Some(active) = active_intent {
             lines.push(format!("standing:   {active}"));
         }

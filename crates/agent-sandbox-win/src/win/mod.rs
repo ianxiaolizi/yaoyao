@@ -23,7 +23,7 @@ use agent_ports::process_launcher::{
     LaunchError, ProcessLauncher, RunningProcess, SpawnRequest, StdinMode,
 };
 
-use crate::{SetupError, SetupReport, Status};
+use crate::{SetupError, SetupReport, Status, TraverseGrant};
 
 use acl::{Capabilities, Sid};
 
@@ -392,7 +392,23 @@ pub fn status(profile: &str) -> Result<Status, SetupError> {
     let nul_granted = acl::null_device_granted(sid.as_ptr()).map_err(|error| {
         SetupError::new(format!("could not read the null-device DACL: {error}"))
     })?;
-    Ok(Status { profile: profile.to_string(), sid: sid_string, nul_granted })
+    // The elevated setup also installs traverse-only grants on the machine-wide
+    // ancestors (`C:\Users`, `C:\ProgramData`). Without them a workspace below
+    // one of them starts in `C:\` and PowerShell's Set-Location fails with
+    // "Access is denied" (V3, exit 70). A normal process cannot rewrite those
+    // DACLs, so the status probe must report them rather than let a present
+    // null-device grant read as readiness.
+    let mut traverse = Vec::new();
+    for path in system_traverse_roots() {
+        let granted = acl::traverse_granted(&path, sid.as_ptr()).map_err(|error| {
+            SetupError::new(format!(
+                "could not read the traverse grant on {}: {error}",
+                path.display()
+            ))
+        })?;
+        traverse.push(TraverseGrant { path: path.display().to_string(), granted });
+    }
+    Ok(Status { profile: profile.to_string(), sid: sid_string, nul_granted, traverse })
 }
 
 /// `%CARGO_HOME%\bin`, or the user's default `%USERPROFILE%\.cargo\bin`.

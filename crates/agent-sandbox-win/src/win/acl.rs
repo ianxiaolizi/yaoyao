@@ -263,6 +263,89 @@ pub fn grant_traverse(path: &Path, sid: PSID) -> Result<(), String> {
     grant(path, sid, TRAVERSE, NO_INHERITANCE, false)
 }
 
+/// Whether the package SID currently holds the traverse-only grant on `path`.
+///
+/// Read-only: the doctor and `sandbox status` call this without elevation, so
+/// it asks only for the DACL and never for `WRITE_DAC`. A null DACL grants
+/// everyone everything and therefore counts as traversable; otherwise an allow
+/// ACE for `sid` must carry both bits of [`TRAVERSE`] (`FILE_TRAVERSE` and
+/// `FILE_READ_ATTRIBUTES`).
+pub fn traverse_granted(path: &Path, sid: PSID) -> Result<bool, String> {
+    let wide_path = wide(&path.to_string_lossy());
+    let mut dacl: *mut ACL = null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: the path is NUL-terminated; the DACL and descriptor out-pointers
+    // are valid, and `descriptor` owns the returned allocation until freed.
+    let rc = unsafe {
+        GetNamedSecurityInfoW(
+            wide_path.as_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            &mut dacl,
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    if rc != 0 {
+        return Err(format!(
+            "could not read the DACL of {}: {}",
+            path.display(),
+            win32_message(rc)
+        ));
+    }
+    let granted = dacl.is_null() || dacl_grants_traverse(dacl, sid);
+    // SAFETY: `descriptor` is the allocation from `GetNamedSecurityInfoW`.
+    unsafe { LocalFree(descriptor) };
+    Ok(granted)
+}
+
+/// Whether an allow ACE for `sid` carries both bits of [`TRAVERSE`].
+fn dacl_grants_traverse(dacl: *mut ACL, sid: PSID) -> bool {
+    // SAFETY: plain C struct; zero is the documented empty value.
+    let mut info: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `dacl` is a valid ACL and `info` is the right output shape for
+    // `AclSizeInformation`.
+    let ok = unsafe {
+        GetAclInformation(
+            dacl,
+            &mut info as *mut _ as *mut c_void,
+            std::mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+            AclSizeInformation,
+        )
+    };
+    if ok == 0 {
+        return false;
+    }
+    for index in 0..info.AceCount {
+        let mut ace: *mut c_void = null_mut();
+        // SAFETY: `index` is below `AceCount`; `ace` receives a pointer into the
+        // ACL that stays valid while `dacl` is.
+        if unsafe { GetAce(dacl, index, &mut ace) } == 0 {
+            continue;
+        }
+        let header = ace as *const windows_sys::Win32::Security::ACE_HEADER;
+        // SAFETY: `ace` points at a valid ACE whose first field is the header.
+        if unsafe { (*header).AceType } != 0 {
+            continue;
+        }
+        let allowed = ace as *const windows_sys::Win32::Security::ACCESS_ALLOWED_ACE;
+        // SAFETY: an allow ACE has the `SidStart` field followed by the SID.
+        let entry_sid = unsafe { &(*allowed).SidStart as *const u32 as PSID };
+        // SAFETY: both pointers name valid SIDs.
+        if unsafe { windows_sys::Win32::Security::EqualSid(entry_sid, sid) } == 0 {
+            continue;
+        }
+        // SAFETY: an allow ACE stores its access mask before the SID.
+        let mask = unsafe { (*allowed).Mask };
+        if mask & TRAVERSE == TRAVERSE {
+            return true;
+        }
+    }
+    false
+}
+
 fn grant(
     path: &Path,
     sid: PSID,
@@ -742,5 +825,31 @@ mod tests {
         let forbidden =
             0x0000_0001 | 0x0000_0002 | 0x0000_0004 | 0x0000_0010 | 0x0000_0040 | DELETE;
         assert_eq!(TRAVERSE & forbidden, 0, "ancestor access must stop at pass-through");
+    }
+
+    #[test]
+    fn the_traverse_probe_needs_the_whole_traverse_mask() {
+        let dir =
+            std::env::temp_dir().join(format!("yaoyao-acl-traverse-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create the test directory");
+        let sid = Sid::derive("yaoyao.Agent.Sandbox.TraverseTest").expect("derive a test SID");
+        assert!(!traverse_granted(&dir, sid.as_ptr()).expect("read the test DACL"));
+
+        grant_traverse(&dir, sid.as_ptr()).expect("grant traverse");
+        assert!(traverse_granted(&dir, sid.as_ptr()).expect("read the test DACL"));
+
+        // A single bit of the mask is not the grant: FILE_READ_ATTRIBUTES alone
+        // does not let the container pass through the directory.
+        revoke(&dir, sid.as_ptr()).expect("revoke the traverse grant");
+        grant(&dir, sid.as_ptr(), FILE_READ_ATTRIBUTES, NO_INHERITANCE, false)
+            .expect("grant read attributes only");
+        assert!(
+            !traverse_granted(&dir, sid.as_ptr()).expect("read the test DACL"),
+            "read attributes alone is not traversal"
+        );
+
+        revoke(&dir, sid.as_ptr()).expect("revoke");
+        std::fs::remove_dir(&dir).expect("remove the test directory");
     }
 }

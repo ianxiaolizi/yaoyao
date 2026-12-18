@@ -56,6 +56,39 @@ pub struct Status {
     /// the kernel resets the null device's security descriptor at boot. Absence
     /// therefore means "not in place", not necessarily "never run".
     pub nul_granted: bool,
+    /// Machine-wide ancestors whose traversal grant the elevated setup installs.
+    /// These cannot be repaired from a normal process, so a missing entry here
+    /// is a readiness failure even when `nul_granted` is true.
+    pub traverse: Vec<TraverseGrant>,
+}
+
+/// One machine-wide ancestor directory and whether its traversal grant is in place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TraverseGrant {
+    /// The directory as shown to the user (for example `C:\Users`).
+    pub path: String,
+    /// Whether an allow ACE for the package SID carries both `FILE_TRAVERSE`
+    /// and `FILE_READ_ATTRIBUTES`.
+    pub granted: bool,
+}
+
+impl Status {
+    /// Whether every machine-level readiness gate the status probe can see is
+    /// satisfied. The launcher also grants workspace ancestors below the
+    /// machine-wide roots on its first spawn; those are not part of this claim.
+    pub fn is_ready(&self) -> bool {
+        self.nul_granted && self.traverse.iter().all(|grant| grant.granted)
+    }
+
+    /// The machine-wide ancestors whose traversal grant is missing, in the
+    /// order the probe reported them.
+    pub fn missing_traverse(&self) -> Vec<&str> {
+        self.traverse
+            .iter()
+            .filter(|grant| !grant.granted)
+            .map(|grant| grant.path.as_str())
+            .collect()
+    }
 }
 
 /// Why setup or a status probe could not answer.
@@ -89,3 +122,39 @@ pub use win::{AppContainerLauncher, KillOnCloseJob, setup, status};
 mod unsupported;
 #[cfg(not(windows))]
 pub use unsupported::{AppContainerLauncher, KillOnCloseJob, setup, status};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grant(path: &str, granted: bool) -> TraverseGrant {
+        TraverseGrant { path: path.to_string(), granted }
+    }
+
+    #[test]
+    fn a_missing_traverse_grant_is_not_ready_even_with_the_null_device() {
+        let mut status = Status {
+            profile: PROFILE_NAME.to_string(),
+            sid: "S-1-15-2-test".to_string(),
+            nul_granted: true,
+            traverse: vec![grant(r"C:\ProgramData", true), grant(r"C:\Users", false)],
+        };
+        assert!(!status.is_ready());
+        assert_eq!(status.missing_traverse(), vec![r"C:\Users"]);
+
+        status.traverse[1].granted = true;
+        assert!(status.is_ready());
+        assert!(status.missing_traverse().is_empty());
+    }
+
+    #[test]
+    fn a_missing_null_device_grant_is_not_ready() {
+        let status = Status {
+            profile: PROFILE_NAME.to_string(),
+            sid: "S-1-15-2-test".to_string(),
+            nul_granted: false,
+            traverse: vec![grant(r"C:\Users", true), grant(r"C:\ProgramData", true)],
+        };
+        assert!(!status.is_ready());
+    }
+}

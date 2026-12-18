@@ -667,6 +667,15 @@ async fn a_passing_check_makes_a_verified_complete() {
         status["delivery_status"], "unanswered",
         "the check ended the turn with no prose answer to hand over"
     );
+
+    let CliOutput::Text(text) = run_status(&scheduler, &sid, false).await.unwrap() else {
+        panic!("expected text output")
+    };
+    assert!(text.contains("completion: verified_complete"), "{text}");
+    assert!(
+        text.contains("not that every requested step was performed"),
+        "the text status keeps the completion label scoped to the recorded check: {text}"
+    );
 }
 
 /// Work after a passing check makes that check stale, and staleness is never

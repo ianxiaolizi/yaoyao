@@ -138,7 +138,10 @@ impl VerificationStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CompletionStatus {
-    /// Completed and verified against the current work.
+    /// The run completed and the recorded acceptance check passed for the
+    /// current work. This is a claim about that check, not a certificate that
+    /// every step the request asked for was carried out: if the procedure
+    /// itself is part of acceptance, the recorded check must test it.
     VerifiedComplete,
     /// Not complete, and not going to be without something changing: failure,
     /// interruption, a parked run, or missing/stale verification.
