@@ -71,14 +71,31 @@ if ($stale) {
 $cargo = Get-Command cargo -ErrorAction SilentlyContinue
 if (-not $cargo) { throw 'package: cargo is not installed' }
 Push-Location $repo
+$savedRustflags = $env:RUSTFLAGS
 try {
+    # The clean-machine V3 run had no VC++ redistributable: agent.exe exited
+    # before listening, and the staged worker silently failed its handshake.
+    # The package must not depend on a runtime the target may not have, so the
+    # release binary (and the worker, which is a copy of it) is linked against
+    # the static MSVC CRT. This applies to the package build only; ordinary
+    # source builds keep the default toolchain flags.
+    $env:RUSTFLAGS = if ($env:RUSTFLAGS) {
+        "$env:RUSTFLAGS -C target-feature=+crt-static"
+    } else {
+        '-C target-feature=+crt-static'
+    }
     if ((Invoke-Native $cargo.Source @('build', '--release', '-p', 'agent')) -ne 0) {
         throw 'package: cargo build --release -p agent failed'
     }
 } finally {
+    $env:RUSTFLAGS = $savedRustflags
     Pop-Location
 }
 if (-not (Test-Path -LiteralPath $releaseExe -PathType Leaf)) { throw "package: missing $releaseExe" }
+$releasePe = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($releaseExe))
+if ($releasePe -match 'VCRUNTIME140') {
+    throw 'package: agent.exe still imports the VC++ runtime; the clean-machine package must use the static CRT'
+}
 
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 Copy-Item -LiteralPath $releaseExe -Destination (Join-Path $out 'agent.exe') -Force
@@ -118,6 +135,7 @@ $readmeLines = @(
     '  - Windows 10/11 (64-bit)',
     '  - An OpenAI-compatible model endpoint',
     '  - Administrator rights once, for the AppContainer setup',
+    '  - No separate VC++ redistributable: agent.exe uses the static MSVC runtime',
     '',
     'Step 1. Choose a daily workspace',
     '  Create a folder for the files the agent may touch, for example:',
@@ -149,6 +167,8 @@ $readmeLines = @(
     '    .\agent.exe sandbox status',
     '  Expected: the setup is in place. shell.run then executes in the AppContainer',
     '  with sandbox network deny; model requests are made by agent.exe itself.',
+    '  Run setup again after updating this package: it also grants the machine-wide',
+    '  traversal entries a workspace under C:\Users (or C:\ProgramData) needs.',
     '',
     'Step 5. Start the GUI',
     '  Double-click 启动爻爻.cmd. It binds 127.0.0.1:7441 only and prints a one-time',
@@ -178,6 +198,7 @@ $readmeLines = @(
     '    powershell -ExecutionPolicy Bypass -File .\backup.ps1',
     '  Writes a zip with a per-file SHA-256 manifest under',
     '  %LOCALAPPDATA%\yaoyao-agent\backups and leaves the source data in place.',
+    '  It can run while the GUI is open; the event log is read through a shared handle.',
     '',
     'Diagnostics',
     '    powershell -ExecutionPolicy Bypass -File .\diagnose.ps1',

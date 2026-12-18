@@ -38,6 +38,16 @@ const root = document.getElementById('app') as HTMLElement;
 const store = new Store(initialState());
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+// A decision click disables the card's buttons before the request leaves. If
+// the request fails (for example the token was replaced by a restart), the
+// same buttons must come back so the person can retry or see why; leaving them
+// disabled made a stale page look like an unusable approval card.
+function enableGateButtons(): void {
+  document.querySelectorAll<HTMLButtonElement>('#gate button').forEach((button) => {
+    button.disabled = false;
+  });
+}
+
 let streamController: AbortController | null = null;
 let generation = 0;
 let artifactUrl: string | null = null;
@@ -372,6 +382,7 @@ const actions: Actions = {
       setTimeout(() => void refreshSummary(id), 800);
       void refreshSessions();
     } catch (error) {
+      enableGateButtons();
       say((error as Error).message || '审批没有记录成功', true);
     }
   },
@@ -389,6 +400,7 @@ const actions: Actions = {
       setTimeout(() => void refreshSummary(id), 800);
       void refreshStatus(id);
     } catch (error) {
+      enableGateButtons();
       say((error as Error).message || '续跑请求没有送达', true);
     }
   },
