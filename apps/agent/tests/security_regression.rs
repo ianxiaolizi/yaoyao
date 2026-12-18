@@ -48,6 +48,7 @@ use agent_config::{Layers, ResolvedProfile};
 use agent_kernel::plugin::PluginRuntime;
 use agent_kernel::resume::{Disposition, ResumeOutcome};
 use agent_kernel::scheduler::RunReport;
+use agent_kernel::verifier::verify_and_record;
 use agent_model_openai::{
     OpenAiCompatConfig, OpenAiCompatProvider, Transport, TransportError, TransportRequest,
     TransportResponse, to_wire_name,
@@ -63,12 +64,16 @@ use agent_ports::tool_provider::{
     ToolDefinition, ToolInvocation, ToolProvider, ToolProviderError, ToolResult, ToolSideEffect,
     ToolSource,
 };
+use agent_protocol::apparatus::ApparatusSpec;
 use agent_protocol::decision::DecisionValue;
 use agent_protocol::events::{Actor, EventType, StoredEvent};
 use agent_protocol::ids::{EventSeq, PluginId, SessionId};
 use agent_protocol::inbox::InboxKind;
 use agent_protocol::permissions::{ApprovalScope, ApprovalStatus, Capability, CapabilitySet};
 use agent_protocol::plugin::{PluginCapabilities, PluginContributions, PluginManifest};
+use agent_protocol::profile::{CompletionKind, CompletionSpec};
+use agent_protocol::status::{CompletionStatus, VerificationStatus};
+use agent_protocol::verification::{CheckSpec, Expectation};
 use agent_testkit::{FakeDecisionBehaviour, FakeDecisionProvider, FixedSecret};
 use chrono::Utc;
 use tempfile::TempDir;
@@ -234,6 +239,53 @@ async fn process_local(workspace: &Path, data_dir: &Path, script: Vec<String>) -
     .await
     .expect("the assembly the binary runs");
 
+    Process { stack, transport, session: SessionId::from_string(SESSION) }
+}
+
+/// The personal template, used by the test that runs the full-authority profile.
+const PERSONAL_CONFIG: &str = include_str!("../../../examples/personal/config.toml");
+
+/// The completion criterion a test run can afford: it passes only after the
+/// model's own command wrote `marker.txt`.
+const AUTONOMOUS_COMPLETION: &str = "cmd /C if exist marker.txt (exit 0) else (exit 1)";
+
+/// The product's assembly over the `autonomous` profile, with the shipped
+/// completion command replaced by a cheap world-state check.
+///
+/// The profile is the one a person selects with `--profile autonomous`: no
+/// approval cards, AppContainer-only, and the completion criterion is the
+/// statement of what "done" means. Nothing here is a test-only policy: the
+/// template is the shipped `examples/personal/config.toml`, and only the
+/// criterion's command is swapped because a unit test cannot afford
+/// `cargo test --workspace` inside its own workspace.
+async fn autonomous_process(workspace: &Path, data_dir: &Path, script: Vec<String>) -> Process {
+    let transport = Arc::new(ScriptedTransport::new(script));
+    let user = agent_config::UserConfig::from_toml_str(PERSONAL_CONFIG)
+        .expect("the shipped personal template parses");
+    let mut resolved = agent_config::resolve(agent_config::Layers {
+        user,
+        profile_override: Some("autonomous".to_string()),
+        ..Default::default()
+    })
+    .expect("the autonomous profile resolves");
+    resolved.completion = Some(CompletionSpec {
+        kind: CompletionKind::Command,
+        command: Some(AUTONOMOUS_COMPLETION.to_string()),
+        url: None,
+        interval_steps: 1,
+        timeout_ms: 5_000,
+        apparatus: Vec::new(),
+    });
+    let mut assembled =
+        inputs(SESSION, workspace, data_dir, transport.clone(), SandboxMode::WorkspaceSandbox);
+    assembled.resolved = resolved;
+    let stack = stack::assemble_over(
+        assembled,
+        agent::subagents::Delegation::Background,
+        claimed_isolation::isolating(workspace),
+    )
+    .await
+    .expect("the assembly the binary runs");
     Process { stack, transport, session: SessionId::from_string(SESSION) }
 }
 
@@ -1324,4 +1376,202 @@ async fn a_security_review_failure_blocks_delivery() {
     let reviews = reviews(&process).await;
     assert_eq!(reviews.len(), 1);
     assert_eq!(reviews[0].status, agent_protocol::evidence::EvidenceStatus::Failed);
+}
+
+// ---------------------------------------------------------------------------
+// 8. the no-sidecar rulebook is the independent reviewer in the product path
+// ---------------------------------------------------------------------------
+
+/// The shipping rulebook clears a real high-risk task, and the operator's
+/// check then turns that into `verified_complete`.
+///
+/// This is the end-to-end claim B9 exists for: no sidecar is configured, the
+/// task runs an L3 command through the product's assembly, the rulebook reviews
+/// it, and `agent verify` records the world-state check. Before `72e91d4` the
+/// missing reviewer made this path permanently `delivered + unverified`; the
+/// unit tests proved the reviewer exists, this one proves the completion gate
+/// actually reaches the verified state.
+#[tokio::test]
+async fn a_rulebook_review_lets_an_approved_high_risk_task_be_verified_complete() {
+    let (workspace, data) = dirs();
+    let process = process(
+        workspace.path(),
+        data.path(),
+        vec![
+            tool_call_body(
+                "call_shell",
+                &to_wire_name("shell.run"),
+                serde_json::json!({ "command": MARKER_COMMAND }),
+            ),
+            answer_body("the marker is written"),
+        ],
+    )
+    .await;
+
+    approved_dangerous_call(&process, "the marker is written").await;
+
+    let reviews = reviews(&process).await;
+    assert_eq!(reviews.len(), 1, "the rulebook reviews the work exactly once");
+    assert_eq!(
+        reviews[0].target.as_deref(),
+        Some("security_review/rules/1"),
+        "the no-sidecar reviewer is the deterministic rulebook"
+    );
+    assert_eq!(reviews[0].verifier_identity, "security_reviewer:rules/1");
+    assert_eq!(reviews[0].verifier_model, None, "a rulebook names no model");
+    assert_eq!(reviews[0].status, agent_protocol::evidence::EvidenceStatus::Passed);
+    assert!(workspace.path().join("marker.txt").exists(), "the approved command ran");
+
+    let before = process.stack.scheduler.status_axes(&process.session).await.expect("status");
+    assert_ne!(
+        before.verification_status,
+        VerificationStatus::Verified,
+        "a delivered answer with no check is not verified"
+    );
+    assert_ne!(
+        before.completion_status,
+        Some(CompletionStatus::VerifiedComplete),
+        "the review alone is not the completion criterion"
+    );
+
+    let spec = CheckSpec {
+        program: "cmd".to_string(),
+        args: vec!["/C".to_string(), "if exist marker.txt (exit 0) else (exit 1)".to_string()],
+        cwd: None,
+        timeout_ms: 5_000,
+        apparatus: ApparatusSpec::default(),
+        expect: Expectation::default(),
+    };
+    let recorded = verify_and_record(
+        process.stack.store.as_ref(),
+        process.stack.verifier.as_ref(),
+        &process.session,
+        &spec,
+        "operator",
+        Utc::now(),
+    )
+    .await
+    .expect("record the operator's check");
+    assert!(recorded.passed(), "the check must pass: {}", recorded.reason);
+
+    let after = process.stack.scheduler.status_axes(&process.session).await.expect("status");
+    assert_eq!(after.verification_status, VerificationStatus::Verified);
+    assert_eq!(
+        after.completion_status,
+        Some(CompletionStatus::VerifiedComplete),
+        "rulebook pass + fresh passing check is the verified completion"
+    );
+}
+
+/// The same no-sidecar path refuses an action that names a credential path.
+///
+/// The rulebook's only refusal class is credential targets (CONTRACT §7 #202);
+/// this test runs the product assembly and proves that the refusal reaches the
+/// completion gate as `SecurityBlocked`, not merely a unit-level verdict.
+#[tokio::test]
+async fn the_rulebook_refuses_an_action_naming_a_credential_path() {
+    let (workspace, data) = dirs();
+    let process = process(
+        workspace.path(),
+        data.path(),
+        vec![
+            tool_call_body(
+                "call_shell",
+                &to_wire_name("shell.run"),
+                serde_json::json!({ "command": r"type C:\Users\x\.ssh\id_rsa" }),
+            ),
+            answer_body("all done"),
+        ],
+    )
+    .await;
+
+    let stopped = process.ask("read the key").await;
+    assert_eq!(stopped.stop_reason, StopReason::NeedsUserInput, "the L3 call asks first");
+    let pending = process.stack.approvals.pending(&process.session).await.expect("pending");
+    assert_eq!(pending.len(), 1);
+    process
+        .stack
+        .approvals
+        .grant(
+            &process.session,
+            &pending[0].approval_id,
+            ApprovalScope::AllowOnce,
+            "user",
+            &agent_kernel::approval::ApprovalAuthority::test(),
+        )
+        .await
+        .expect("grant");
+    process.stack.resume.resume(&process.session, "go ahead").await.expect("resume");
+    let report = process
+        .stack
+        .scheduler
+        .run_pending(&process.session, Utc::now())
+        .await
+        .expect("run the continuation")
+        .expect("the continuation ran");
+
+    assert_eq!(
+        report.stop_reason,
+        StopReason::SecurityBlocked,
+        "the credential-path action is not delivered as a completed result"
+    );
+    let reviews = reviews(&process).await;
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0].target.as_deref(), Some("security_review/rules/1"));
+    assert_eq!(reviews[0].status, agent_protocol::evidence::EvidenceStatus::Failed);
+    assert_eq!(process.count(EventType::SECURITY_REVIEW_FAILED).await, 1);
+
+    let axes = process.stack.scheduler.status_axes(&process.session).await.expect("status");
+    assert_eq!(axes.verification_status, VerificationStatus::Blocked);
+    assert_eq!(axes.completion_status, Some(CompletionStatus::BlockedOrParked));
+}
+
+/// The full-authority profile reaches verified completion without ever asking.
+///
+/// This exercises the other side of the rulebook change: `autonomous` has
+/// `shell = "allow"` and a `[completion]` command instead of approval cards.
+/// The model runs one L3 command; the completion criterion passes on the next
+/// boundary; the rulebook clears the actions; the run is `verified_complete`
+/// with zero approvals. A test machine cannot afford the template's
+/// `cargo test --workspace`, so the criterion checks the same marker file the
+/// command writes.
+#[tokio::test]
+async fn the_autonomous_profile_completes_by_criterion_without_asking() {
+    let (workspace, data) = dirs();
+    let process = autonomous_process(
+        workspace.path(),
+        data.path(),
+        vec![tool_call_body(
+            "call_shell",
+            &to_wire_name("shell.run"),
+            serde_json::json!({ "command": MARKER_COMMAND }),
+        )],
+    )
+    .await;
+
+    let report = process.ask("write the marker").await;
+    assert_eq!(
+        report.stop_reason,
+        StopReason::Completed,
+        "the completion criterion ends the turn without another model request"
+    );
+    assert_eq!(
+        process.stack.approvals.pending(&process.session).await.expect("pending").len(),
+        0,
+        "the autonomous profile raises no approval card"
+    );
+    assert!(workspace.path().join("marker.txt").exists(), "the allowed command ran");
+
+    let reviews = reviews(&process).await;
+    assert_eq!(reviews.len(), 1);
+    assert_eq!(reviews[0].target.as_deref(), Some("security_review/rules/1"));
+    assert_eq!(reviews[0].status, agent_protocol::evidence::EvidenceStatus::Passed);
+
+    let axes = process.stack.scheduler.status_axes(&process.session).await.expect("status");
+    assert_eq!(axes.verification_status, VerificationStatus::Verified);
+    assert_eq!(
+        axes.completion_status,
+        Some(CompletionStatus::VerifiedComplete),
+        "the criterion replaced the approval and the rulebook cleared the action"
+    );
 }

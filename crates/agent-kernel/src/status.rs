@@ -18,7 +18,7 @@
 //! current is the failure this axis exists to prevent (CONTRACT §7 #167).
 
 use agent_protocol::events::{EventType, StoredEvent};
-use agent_protocol::evidence::{ClaimVerdict, EvidenceKind};
+use agent_protocol::evidence::{ClaimVerdict, EvidenceKind, EvidenceStatus};
 use agent_protocol::ids::{EventSeq, SessionId};
 use agent_protocol::status::{CompletionStatus, DeliveryStatus, RunStatus, VerificationStatus};
 use serde_json::Value;
@@ -177,6 +177,25 @@ fn verification(events: &[StoredEvent], run: Option<&RunView>) -> VerificationSt
             // No criterion was ever asked. A run that touched no tools is an
             // information answer; one that did tool work is unverified.
             ClaimVerdict::Missing => {
+                // A security review can refuse a high-risk run before any
+                // ordinary check exists: the turn ends `SecurityBlocked` and
+                // the gate's first question ("was there a check?") is Missing,
+                // so the review is never reached there. The run was still
+                // refused by the independent party, and calling it "no work to
+                // verify" would hide the refusal from the status axis.
+                if let Some(review) = crate::security::latest_review(events)
+                    && crate::security::review_required(events)
+                {
+                    // Security-review evidence is excluded from the ordinary
+                    // check's `is_current` (it is not that check), so compare
+                    // the review's own revision with the work on the table.
+                    if review.task_revision != crate::completion::task_revision(events) {
+                        return VerificationStatus::Stale;
+                    }
+                    if review.status != EvidenceStatus::Passed {
+                        return VerificationStatus::Blocked;
+                    }
+                }
                 if tool_since(events, run.start_seq) {
                     VerificationStatus::Unverified
                 } else {
@@ -498,6 +517,33 @@ mod tests {
             EventType::VERIFICATION_RECORDED,
             serde_json::to_value(evidence).expect("evidence serialises"),
         )
+    }
+
+    #[test]
+    fn a_refused_review_without_a_check_still_blocks_the_run() {
+        let events = vec![
+            run_event(0, EventType::RUN_STARTED),
+            high_risk_decision(1),
+            security_review(2, EvidenceStatus::Failed),
+            stored(
+                3,
+                EventType::TURN_COMPLETED,
+                serde_json::json!({
+                    "stop_reason": "security_blocked",
+                    "incomplete": true,
+                    "final_content": "could not read the key",
+                }),
+            ),
+            run_event(4, EventType::RUN_COMPLETED),
+        ];
+        let axes = derive(&events);
+        assert_eq!(axes.delivery_status, DeliveryStatus::Unanswered);
+        assert_eq!(
+            axes.verification_status,
+            VerificationStatus::Blocked,
+            "a refused review is a refusal even when no ordinary check was recorded"
+        );
+        assert_eq!(axes.completion_status, Some(CompletionStatus::BlockedOrParked));
     }
 
     #[test]
